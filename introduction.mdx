@@ -1,0 +1,70 @@
+---
+title: "Container Tracker: operational maritime tracking"
+description: "Container Tracker unifies carrier APIs into one auditable tracking panel. Timelines, statuses, and alerts are derived from immutable, append-only snapshots."
+---
+
+Container Tracker is an operational maritime tracking platform built for logistics teams who need accurate, auditable shipment visibility. It ingests raw carrier data as immutable snapshots, normalizes events across Maersk, MSC, CMA CGM, ONE, and PIL, and derives timelines, statuses, and alerts deterministically — without guessing or hiding conflicts. The system is designed for operators who need to trust what they see, trace why a status changed, and act quickly when exceptions arise.
+
+## What you can do
+
+<CardGroup cols={2}>
+  <Card title="Track containers end-to-end" icon="ship">
+    Create a shipment process, add container numbers, and let the system sync and derive the full event timeline automatically.
+  </Card>
+  <Card title="Read ACTUAL vs EXPECTED events" icon="calendar-check">
+    Every event is classified as confirmed (ACTUAL) or predicted (EXPECTED). Expired predictions and conflicting data are surfaced — never silently discarded.
+  </Card>
+  <Card title="Respond to operational alerts" icon="triangle-exclamation">
+    Alerts fire automatically on ETA delays, customs holds, vessel changes, and data conflicts so operators can act on exceptions without polling for updates.
+  </Card>
+  <Card title="Audit the full history" icon="shield-check">
+    Raw carrier payloads are preserved forever as immutable snapshots. Observations are append-only. Every derived state is reproducible from facts.
+  </Card>
+</CardGroup>
+
+## Core data flow
+
+Container Tracker follows a strict, one-way pipeline. Carrier data enters as a raw snapshot and flows through normalization and derivation — the UI only renders what the domain has already computed.
+
+```
+Snapshot → Observation → Timeline → Status → Alerts
+```
+
+- **Snapshot** — immutable raw payload received from the carrier API, preserved for audit.
+- **Observation** — normalized fact derived from a snapshot; identified by fingerprint, append-only.
+- **Timeline** — chronologically ordered series of observations, classified as ACTUAL or EXPECTED.
+- **Status** — derived container lifecycle state (e.g. `IN_TRANSIT`, `DISCHARGED`); never manually assigned.
+- **Alerts** — exceptions derived from facts and operational conditions (e.g. ETA delay, customs hold, conflict).
+
+<Info>
+  The system does not guess state — it explains it. When data is missing, incomplete, or contradictory, the pipeline makes that visible rather than resolving it silently.
+</Info>
+
+## Supported carriers
+
+Container Tracker ships with dedicated fetcher and normalizer pipelines for five carriers. All carriers go through the same canonical ingestion pipeline; carrier-specific behavior is isolated and never leaks into domain logic.
+
+| Carrier | Code | Fetch method |
+|---------|------|-------------|
+| Maersk | MAEU | Browser (Puppeteer) |
+| MSC | MSCU | REST API |
+| CMA CGM | CMAU | REST API |
+| ONE | ONEY | REST API |
+| PIL | PILU | REST API |
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Quick start" icon="rocket" href="/quickstart">
+    Track your first container in minutes — from creating a shipment to reading the timeline and responding to alerts.
+  </Card>
+  <Card title="Domain model" icon="book" href="/concepts/domain-model">
+    Understand how snapshots, observations, and the tracking pipeline relate to each other at a domain level.
+  </Card>
+  <Card title="Tracking pipeline" icon="list-timeline" href="/concepts/tracking-pipeline">
+    Explore how raw carrier data flows through normalization, series classification, and derivation.
+  </Card>
+  <Card title="Event types" icon="tag" href="/concepts/event-types">
+    Learn about canonical logistics milestones (GATE_IN, LOAD, DEPARTURE, ARRIVAL, DELIVERY, and more).
+  </Card>
+</CardGroup>

@@ -1,0 +1,113 @@
+---
+title: "Container Tracker domain model explained"
+description: "Learn how processes, containers, snapshots, and observations form the event-driven foundation that drives every timeline, status, and alert."
+---
+
+Container Tracker is built on an event-driven domain model. Every piece of carrier data enters the system as a raw **snapshot**, is normalized into structured **observations**, and flows through deterministic derivation to produce timelines, statuses, and alerts. Nothing is computed in the UI, and nothing is discarded — the full history of facts is always preserved.
+
+## Core entities
+
+### Process (shipment)
+
+A **Process** represents a logical shipment grouping. It holds the high-level attributes of a shipment:
+
+- Reference number
+- Origin and destination ports
+- Carrier
+- Associated containers
+
+A Process does not own any tracking logic. All tracking responsibility is delegated to the Tracking bounded context.
+
+### Container
+
+A **Container** represents a single physical container unit. It stores the container number, the carrier code, and its association to a Process.
+
+Containers do not derive status, timelines, or alerts. Those are always produced by the Tracking BC from observation history.
+
+### Tracking bounded context
+
+The Tracking BC is the semantic owner of all tracking data. It is responsible for:
+
+- Ingesting raw carrier payloads as snapshots
+- Normalizing snapshots into observations
+- Classifying observations into series
+- Deriving the timeline, container status, and alerts
+
+All tracking derivations are deterministic and reproducible from the observation history alone.
+
+## Snapshots
+
+A **Snapshot** is an immutable record of what a carrier API returned at a given moment.
+
+<Note>
+  Snapshots are never modified or overwritten. The raw carrier payload is stored verbatim before any normalization takes place — this is the permanent audit record of what the carrier said.
+</Note>
+
+Key snapshot fields:
+
+- `id` — unique identifier
+- `container_id` — the container this snapshot was fetched for
+- `provider` — which carrier API returned the data
+- `fetched_at` — when the API call was made (UTC)
+- `payload` — the raw JSON response, kept verbatim
+
+Even when parsing fails, the snapshot is preserved and a `parse_error` is recorded. No carrier data is ever silently dropped.
+
+## Observations
+
+An **Observation** is a normalized fact derived from a snapshot. Observations are the canonical historical truth of a container's journey.
+
+<Note>
+  Observations are append-only. Once written, they are never deleted or modified. New carrier data may produce new observations, but it never removes existing ones.
+</Note>
+
+Key observation fields:
+
+- `type` — canonical event type (e.g. `GATE_IN`, `LOAD`, `ARRIVAL`)
+- `event_time` — when the event occurred or is predicted to occur
+- `event_time_type` — `ACTUAL` (confirmed) or `EXPECTED` (predicted)
+- `location_code` — where the event occurred
+- `vessel_name` / `voyage` — vessel context for vessel-bound events
+- `fingerprint` — deterministic hash for deduplication
+
+Deduplication is fingerprint-based: if two observations from different snapshots produce the same fingerprint, they represent the same semantic fact and only one is stored.
+
+## Canonical container statuses
+
+Container status is always **derived** from the observation timeline — it is never stored as a primary value or manually assigned.
+
+| Status | Meaning |
+|--------|---------|
+| `BOOKED` | Container booked, not yet gated in |
+| `GATE_IN` | Container has entered the terminal |
+| `LOADED_ON_VESSEL` | Container has been loaded onto a vessel |
+| `IN_TRANSIT` | Vessel has departed; container is en route |
+| `ARRIVED_AT_POD` | Vessel has arrived at the port of discharge |
+| `DISCHARGED` | Container has been unloaded from the vessel |
+| `DELIVERED` | Container has been delivered to the consignee |
+| `EMPTY_RETURNED` | Empty container has been returned to the carrier |
+| `UNKNOWN` | Insufficient observation data to determine status |
+
+Status derivation is monotonic where possible — status cannot regress unless a domain rule explicitly permits it.
+
+## Key invariants
+
+<Warning>
+  These invariants are non-negotiable. No layer of the system — including the UI — may violate them.
+</Warning>
+
+1. **Snapshots are immutable.** Raw carrier payloads are never updated in place.
+2. **Observations are append-only.** Facts are never deleted or rewritten. Corrections are additive.
+3. **Status is derived, never stored.** Container status is always computed from the observation timeline at read time.
+4. **The UI never defines domain truth.** The UI may format and render data, but must not re-derive status, timeline, or alerts.
+5. **Conflicts are exposed, not hidden.** When carrier data conflicts (multiple ACTUALs, parse failures, data gaps), the system surfaces the issue rather than silently resolving it.
+6. **Uncertainty is always visible.** Missing ETAs, conflicting events, and parsing failures are explicit domain states — never suppressed.
+
+<CardGroup cols={2}>
+  <Card title="Tracking pipeline" icon="arrow-right-arrow-left" href="/concepts/tracking-pipeline">
+    See how snapshots flow through normalization, derivation, and alert detection.
+  </Card>
+  <Card title="Event types" icon="list" href="/concepts/event-types">
+    Explore all canonical event types and how ACTUAL vs EXPECTED works.
+  </Card>
+</CardGroup>

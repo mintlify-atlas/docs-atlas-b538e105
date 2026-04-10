@@ -1,0 +1,107 @@
+---
+title: "CMA CGM carrier integration via REST API"
+description: "CMA CGM tracking data is fetched via a POST request that returns HTML with embedded JSON, which is extracted and normalized to canonical observation types."
+---
+
+The CMA CGM integration fetches tracking data from `https://www.cma-cgm.com/ebusiness/tracking/search`. Unlike carriers that return plain JSON, CMA CGM responds with an HTML page that contains the tracking payload embedded in a JavaScript variable named `options.responseData`. The fetcher extracts and parses this embedded JSON before persisting the snapshot.
+
+## Fetch mechanics
+
+The fetcher (`cmacgm.fetcher.ts`) sends a POST request with a `URLSearchParams` body that includes a verification token and the container number. The response type is `text` so the raw HTML can be processed:
+
+```typescript
+const response = await axios.post(
+  'https://www.cma-cgm.com/ebusiness/tracking/search',
+  new URLSearchParams({
+    'SearchViewModel.SearchBy': 'Container',
+    'SearchViewModel.Reference': containerNumber,
+    'SearchViewModel.FromHome': 'true',
+    // ...
+  }),
+  { responseType: 'text' }
+)
+```
+
+The HTML extraction uses a regex to locate `options.responseData = '...'`, then unescapes the string and parses it as JSON. If extraction or parsing fails, the snapshot is stored with a `parse_failure` flag and a raw HTML snippet for debugging — the raw data is never silently discarded.
+
+## Event move arrays
+
+The CMA CGM payload contains three arrays of container moves, each representing a different time horizon:
+
+| Array | Meaning |
+|-------|---------|
+| `PastMoves` | Historical confirmed events |
+| `CurrentMoves` | Events currently in progress |
+| `ProvisionalMoves` | Future predicted events |
+
+The normalizer processes all three arrays together. The `State` field on each move drives the ACTUAL vs EXPECTED classification.
+
+## ACTUAL vs EXPECTED classification
+
+CMA CGM provides a `State` field on each move that makes ACTUAL/EXPECTED classification more reliable than inference-based approaches:
+
+| State value | Canonical `event_time_type` |
+|-------------|----------------------------|
+| `DONE` | `ACTUAL` |
+| `CURRENT` | `ACTUAL` |
+| `NONE` | `EXPECTED` |
+| (missing) | Falls back to timestamp comparison against `now` |
+
+When `State` is absent, the normalizer falls back to comparing the parsed event time against the system clock — past timestamps are treated as `ACTUAL`, future timestamps as `EXPECTED`.
+
+## Date parsing
+
+CMA CGM uses two date formats in the same payload:
+
+**Microsoft `\/Date(...)\/` format** — used in the primary `Date` field, containing a Unix timestamp in milliseconds. The fetcher parses this with `parseMsDateString()` to produce an absolute `Instant`.
+
+**Text format** — used in the `DateString` field, formatted as `DD-MMM-YYYY` (e.g., `15-APR-2025`). When a `TimeString` field is also present (formatted as `HH:MM AM/PM`), the normalizer combines both into a local datetime. If only the date is present, a date-only temporal is produced.
+
+The resolution priority is:
+1. `Date` field (MS timestamp or ISO string) → absolute instant
+2. `DateString` + `TimeString` → local datetime with timezone resolution
+3. `DateString` alone → date-only temporal
+
+## CMA CGM event mapping table
+
+| CMA CGM status description | Canonical type |
+|---------------------------|----------------|
+| Gate In | `GATE_IN` |
+| Gate Out | `GATE_OUT` |
+| Empty to Shipper | `GATE_OUT` |
+| Received for Export Transfer | `GATE_IN` |
+| Ready to be Loaded | `GATE_IN` |
+| Loaded on Board | `LOAD` |
+| Load / Loaded | `LOAD` |
+| Discharged | `DISCHARGE` |
+| Discharged in Transhipment | `DISCHARGE` |
+| Departure / Vessel Departure | `DEPARTURE` |
+| Train Departure | `DEPARTURE` |
+| Arrival / Vessel Arrival | `ARRIVAL` |
+| Train Arrival | `ARRIVAL` |
+| Delivered / Delivery | `DELIVERY` |
+| Container to Consignee | `DELIVERY` |
+| Empty Return | `EMPTY_RETURN` |
+| Empty in Depot | `EMPTY_RETURN` |
+| Container Returned Empty | `EMPTY_RETURN` |
+| Customs Hold | `CUSTOMS_HOLD` |
+| Customs Release | `CUSTOMS_RELEASE` |
+
+Descriptions not in the table produce an `OTHER` observation. All move entries are preserved regardless.
+
+## Vessel and voyage extraction
+
+Vessel name and voyage are extracted only from maritime event types (`LOAD`, `DISCHARGE`, `DEPARTURE`, `ARRIVAL`). The normalizer reads the `Vessel` and `Voyage` fields from the move record but sets them to `null` for non-maritime events, even if the CMA CGM payload provides those fields.
+
+<Note>
+  CMA CGM does not include empty/laden load state information in this payload format. The `is_empty` field on all CMA CGM observations is always `null`.
+</Note>
+
+<CardGroup cols={2}>
+  <Card title="Carrier overview" icon="list" href="/integrations/overview">
+    See all supported carriers and their fetch methods.
+  </Card>
+  <Card title="Implement a normalizer" icon="code" href="/integrations/normalizer">
+    How to write normalizers, mapping tables, and temporal parsers.
+  </Card>
+</CardGroup>

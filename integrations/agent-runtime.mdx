@@ -1,0 +1,166 @@
+---
+title: "Wire a provider into the agent sync runtime"
+description: "Register a new carrier provider in the agent runtime, HTTP schemas, sync queue, and database so it can be leased, fetched, and ingested end to end."
+---
+
+Adding a new carrier provider is not complete until the agent runtime can discover it, lease it, fetch it, and the server can accept and ingest its payload. This page covers everything that needs to be wired beyond the fetcher and normalizer — the HTTP schemas, agent capabilities, queue dispatch, and database constraints.
+
+<Note>
+  The ONE carrier is the canonical reference implementation. When in doubt, search for `one` across the files listed below and replicate the pattern for your provider.
+</Note>
+
+## Why runtime wiring matters
+
+A provider can compile cleanly and pass unit tests while still failing at runtime because:
+
+- The HTTP schema doesn't list the provider → route rejects the request with a validation error
+- The agent capabilities list doesn't include the provider → agent never receives targets for it
+- The normalizer isn't registered → snapshot is stored but observations are never derived
+- Database check constraints don't allow the provider → queue insert fails at runtime
+
+These failures are silent at build time. Work through the checklist below in order.
+
+## Runtime wiring checklist
+
+<Steps>
+  <Step title="Register in provider identity and domain registries">
+    Add the provider string to the domain provider type and every registry that gates sync behavior.
+
+    Key files:
+    - `src/modules/tracking/domain/model/provider.ts` — add to the `SupportedProvider` union
+    - `src/modules/tracking/infrastructure/carriers/fetchers/is-rest-carrier.ts` — include if REST-based
+    - `src/modules/tracking/infrastructure/carriers/fetchers/rest.fetchers.ts` — wire to fetcher
+
+    ```typescript src/modules/tracking/domain/model/provider.ts
+    export const SUPPORTED_PROVIDERS = [
+      "maersk",
+      "msc",
+      "cmacgm",
+      "one",
+      "pil",
+      // add your provider here
+    ] as const;
+
+    export type SupportedProvider = typeof SUPPORTED_PROVIDERS[number];
+    ```
+  </Step>
+
+  <Step title="Register in HTTP schemas">
+    The refresh and agent-sync route schemas validate the provider field. If your provider is missing from any schema, that route will reject it.
+
+    Files to update:
+    - `src/modules/tracking/interface/http/refresh.schemas.ts` — refresh endpoint schema
+    - `src/modules/tracking/interface/http/agent-sync.schemas.ts` — agent targets and ingest schemas
+    - `src/modules/tracking/interface/http/agent-sync.controllers.ts` — controller dispatch
+
+    Search for an existing provider (e.g., `"one"`) across these files to find every place that needs the addition.
+  </Step>
+
+  <Step title="Register in sync queue and capability">
+    The sync capability resolves which provider to enqueue based on the process carrier. Missing here means refresh requests are enqueued with no provider target.
+
+    Files to update:
+    - `src/capabilities/sync/application/ports/sync-queue.port.ts`
+    - `src/capabilities/sync/application/services/sync-target-resolver.service.ts`
+    - `src/capabilities/sync/application/usecases/refresh-process.usecase.ts`
+  </Step>
+
+  <Step title="Register the normalizer">
+    The ingest pipeline dispatches to a provider-specific normalizer via `normalizeSnapshot()`. If the provider isn't registered there, snapshots are stored but no observations, timeline, status, or alerts are ever derived.
+
+    File to update:
+    - `src/modules/tracking/features/observation/application/orchestration/normalizeSnapshot.ts`
+
+    ```typescript normalizeSnapshot.ts
+    // Add a case for your provider:
+    case "yourprovider":
+      return normalizeYourProvider(snapshot);
+    ```
+  </Step>
+
+  <Step title="Register in the agent runtime">
+    The agent must know which providers it can process. Update the agent capabilities list and the runtime dispatch.
+
+    File to update:
+    - `tools/agent/agent.ts` — add to default capabilities and provider dispatch logic
+
+    ```typescript tools/agent/agent.ts
+    const DEFAULT_CAPABILITIES: SupportedProvider[] = [
+      "maersk",
+      "msc",
+      "cmacgm",
+      "one",
+      "pil",
+      // add your provider here
+    ];
+    ```
+  </Step>
+
+  <Step title="Add database migrations">
+    The `sync_requests` table has a `provider` check constraint. New providers also need to be added to agent capabilities backfill and paced scheduler whitelists.
+
+    Typical migration concerns:
+    - `sync_requests.provider` check constraint — allow the new provider value
+    - `tracking_agents.capabilities` backfill — existing agents need the capability added
+    - Paced scheduler provider whitelists
+    - Container/process carrier backfills for any existing rows
+
+    ```sql supabase/migrations/
+    -- Example: extend the provider check constraint
+    ALTER TABLE sync_requests
+      DROP CONSTRAINT IF EXISTS sync_requests_provider_check;
+
+    ALTER TABLE sync_requests
+      ADD CONSTRAINT sync_requests_provider_check
+      CHECK (provider IN ('maersk', 'msc', 'cmacgm', 'one', 'pil', 'yourprovider'));
+    ```
+
+    <Warning>
+      Do not rely only on code changes when persisted data already exists. If runtime selection depends on stored provider/carrier codes, add a backfill migration for existing rows.
+    </Warning>
+  </Step>
+
+  <Step title="Update process/UI carrier catalogs (if user-facing)">
+    If operators can select the carrier in the process creation form, update the carrier catalog and display helpers.
+
+    Files to update:
+    - `src/modules/process/interface/http/process.schemas.ts`
+    - `src/modules/process/ui/carrierCatalog.ts`
+    - `src/shared/utils/carrierDisplay.ts`
+    - `src/shared/utils/carrier.ts`
+
+    <Note>
+      UI label support is separate from tracking capability. A provider can be sync-capable without being user-selectable, and vice versa.
+    </Note>
+  </Step>
+</Steps>
+
+## Common failure modes
+
+| Symptom | Likely cause | Fix |
+|---------|-------------|-----|
+| Route returns validation error for provider | Missing from HTTP schema | Add to `refresh.schemas.ts` and `agent-sync.schemas.ts` |
+| Agent never receives targets for the provider | Missing from agent capabilities | Add to `DEFAULT_CAPABILITIES` in `agent.ts` |
+| Snapshot stored, no observations derived | Normalizer not registered | Register in `normalizeSnapshot()` |
+| Refresh fails with provider mismatch | Stale `carrier_code` on container rows | Add backfill migration |
+| Form dropdown doesn't show the carrier | Missing from carrier catalog | Update `carrierCatalog.ts` and display helpers |
+| Queue insert fails at runtime | Missing from DB check constraint | Add migration to extend `sync_requests.provider` constraint |
+
+## Useful search commands
+
+Use these to find all places that reference an existing provider (e.g., `one`) — then mirror each occurrence for your provider:
+
+```bash
+rg -n "SupportedSyncProvider|ProviderSchema|AgentProviderSchema|PROCESSABLE_PROVIDER_ORDER" src tools
+rg -n "is-rest-carrier|rest.fetchers|normalizeSnapshot|carrierCatalog|carrierDisplay" src
+rg -n "provider in \\('|capabilities @>|target_provider" supabase/migrations
+```
+
+<CardGroup cols={2}>
+  <Card title="Provider guide" icon="map" href="/integrations/provider-guide">
+    End-to-end checklist for adding a new carrier provider
+  </Card>
+  <Card title="Normalizer implementation" icon="code" href="/integrations/normalizer">
+    Write a carrier event normalizer and mapping table
+  </Card>
+</CardGroup>

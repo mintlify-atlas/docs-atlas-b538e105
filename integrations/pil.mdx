@@ -1,0 +1,117 @@
+---
+title: "PIL carrier integration and tracking data"
+description: "PIL tracking uses a two-step nonce-authenticated REST flow and an HTML table parser to extract event rows that cannot be retrieved from a structured JSON API."
+---
+
+The PIL integration fetches tracking data from `https://www.pilship.com` using a two-step request pattern. Unlike carriers that expose a clean JSON API, PIL's tracking endpoint requires a session nonce that must be fetched from a separate endpoint immediately before the main tracking call. The tracking response itself is an HTML document containing tables — not JSON — so a dedicated HTML parser extracts event rows before the data reaches the normalizer.
+
+## Fetch mechanics
+
+<Steps>
+  <Step title="Fetch nonce">
+    The fetcher first calls the nonce endpoint to obtain a one-time token:
+
+    ```text
+    GET /wp-content/themes/hello-theme-child-master/pil-api/common/get-n.php?timestamp=<ms>
+    ```
+
+    The response is a JSON object with `{ success: boolean, n: string }`. If `success` is `false` or the nonce is empty, the fetch returns early with a `parseError` and stores only the nonce response for audit.
+  </Step>
+
+  <Step title="Fetch tracking data">
+    With the nonce in hand, the fetcher calls the tracking endpoint:
+
+    ```text
+    GET /wp-content/themes/hello-theme-child-master/pil-api/trackntrace-containertnt.php
+        ?module=TrackContStatus
+        &refNo=<containerNumber>
+        &n=<nonce>
+        &timestamp=<ms>
+    ```
+
+    The response is raw text. The fetcher attempts JSON parsing first. If parsing fails, the raw text is preserved in `{ raw_text: ... }`. The raw text is also checked for an HTML `Request Rejected` title — indicating a WAF/firewall block — and a support ID is extracted when present for diagnostics.
+  </Step>
+</Steps>
+
+## HTML parsing
+
+Because PIL returns HTML, a dedicated parser (`pil.parser.ts`) extracts tracking data before the normalizer processes it. The parser does not use a DOM library — it uses regex patterns and string extraction to remain dependency-free.
+
+The parser extracts two sections from the HTML:
+
+**Summary row** — a single row with class `resultrow` containing:
+- Load port name and UN/LOCODE
+- Next location code and scheduled date
+- Vessel name and voyage number
+
+**Detailed events table** — a `<tbody>` with id `container_info_sub_<...>` where each `<tr>` contains five cells:
+
+| Column | Content |
+|--------|---------|
+| 0 | Vessel |
+| 1 | Voyage |
+| 2 | Event date/time |
+| 3 | Event name |
+| 4 | Place |
+
+The parser strips HTML tags, decodes HTML entities (`&nbsp;`, `&amp;`, etc.), and normalizes whitespace for each cell.
+
+## Temporal parsing
+
+PIL event timestamps follow a custom text format:
+
+```text
+DD-MMM-YYYY HH:MM:SS     (e.g., 15-APR-2025 08:30:00)
+*DD-MMM-YYYY             (e.g., *20-APR-2025 — asterisk = EXPECTED)
+Information not available
+```
+
+The leading asterisk is the ACTUAL/EXPECTED signal:
+
+- No asterisk → `ACTUAL`
+- Leading `*` → `EXPECTED`
+- `Information not available` → event time and type are `null` (skipped by normalizer)
+
+If the parsed timestamp includes hours, minutes, and seconds, a local datetime string is produced (e.g., `2025-04-15T08:30:00.000`). If only the date is present, a `CalendarDate` is produced. The normalizer then passes these to the standard temporal resolution helpers to apply timezone lookup.
+
+## PIL event mapping table
+
+| PIL event name | Canonical type |
+|---------------|----------------|
+| O/B Empty Container Released | `GATE_OUT` |
+| Truck Gate In to O/B Terminal | `GATE_IN` |
+| Vessel Loading | `LOAD` |
+| Vessel Discharge | `DISCHARGE` |
+| Truck Gate Out from I/B Terminal | `GATE_OUT` |
+| I/B Empty Container Returned | `EMPTY_RETURN` |
+
+Event names not in this table produce an `OTHER` observation. The lookup uses normalized keys (lowercase, trimmed, collapsed whitespace) against the original event name text.
+
+## Location code resolution
+
+PIL does not include UN/LOCODEs directly on event rows. The normalizer applies a resolution strategy:
+
+1. If the raw place field already looks like a valid UN/LOCODE (5–8 uppercase alphanumeric characters), it is used directly.
+2. For `LOAD`, `GATE_IN`, and `GATE_OUT` events where the place name matches the load port name from the summary row, the load port code from the summary is used.
+3. For `DISCHARGE` events, the next location code from the summary row is used when the event date matches the scheduled next location date, or when the place does not match the load port.
+
+## Vessel and voyage extraction
+
+For maritime events (`LOAD`, `DISCHARGE`, `DEPARTURE`, `ARRIVAL`), vessel name and voyage are read from the event row cells. If the event row has no vessel data, the normalizer falls back to the vessel and voyage from the summary row. Non-maritime events have vessel and voyage set to `null`.
+
+<Note>
+  PIL does not provide empty/laden load state information. The `is_empty` field on all PIL observations is always `null`.
+</Note>
+
+## WAF rejection handling
+
+PIL operates a WAF that can reject requests. The fetcher detects this by looking for `<title>Request Rejected</title>` in the response body and extracts the support ID from the error page for diagnostics. If rejection is detected, the `parseError` is set to `PIL request rejected by carrier firewall/WAF (support ID: ...)` and the raw HTML is preserved in the snapshot.
+
+<CardGroup cols={2}>
+  <Card title="Carrier overview" icon="list" href="/integrations/overview">
+    See all supported carriers and their fetch methods.
+  </Card>
+  <Card title="Implement a normalizer" icon="code" href="/integrations/normalizer">
+    How to write normalizers, mapping tables, and temporal parsers.
+  </Card>
+</CardGroup>

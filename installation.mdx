@@ -1,0 +1,152 @@
+---
+title: "Self-hosting and running Container Tracker locally"
+description: "Set up a local development environment for Container Tracker, configure Supabase, and run the full stack with the available pnpm scripts."
+---
+
+Container Tracker is a SolidStart application backed by Supabase (PostgreSQL). This guide covers how to run it locally for development or self-hosting. If you only need to use the platform as an operator and are not running your own instance, see the [quick start guide](/quickstart) instead.
+
+## Prerequisites
+
+Before you begin, make sure you have the following installed:
+
+- **Node.js `>= 22`** — the application enforces this version in `package.json`.
+- **pnpm** — the project uses pnpm as its package manager.
+- **A Supabase project** — Container Tracker uses Supabase for the PostgreSQL database, authentication, and realtime subscriptions. You will need a project URL and anon key.
+
+<Info>
+  The repository includes a Devcontainer configuration (`.devcontainer/`). If you use VS Code with the Dev Containers extension or GitHub Codespaces, the environment is provisioned automatically including Chromium for Puppeteer-based Maersk smoke tests.
+</Info>
+
+## Local development setup
+
+<Steps>
+  <Step title="Clone the repository">
+    ```bash
+    git clone https://github.com/marcuscastelo/container-tracker.git
+    cd container-tracker
+    ```
+  </Step>
+
+  <Step title="Install dependencies">
+    ```bash
+    pnpm install
+    ```
+
+    This installs all application and tooling dependencies, including SolidStart, Supabase JS, Zod, Vitest, Biome, and ESLint.
+  </Step>
+
+  <Step title="Configure environment variables">
+    Create a `.env` file in the project root. At minimum, you need your Supabase connection details:
+
+    ```bash
+    SUPABASE_URL=https://<your-project-ref>.supabase.co
+    SUPABASE_ANON_KEY=<your-anon-key>
+    ```
+
+    <Note>
+      Additional environment variables may be required depending on which carrier integrations you are using. Refer to the integration documentation for each carrier for the full list of required variables.
+    </Note>
+  </Step>
+
+  <Step title="Start the development server">
+    ```bash
+    pnpm run dev
+    ```
+
+    This starts the Vinxi development server with hot module replacement. The application will be available at `http://localhost:3000` by default.
+  </Step>
+</Steps>
+
+## Available scripts
+
+The following scripts are available via pnpm. Use them for development, testing, and CI workflows.
+
+<CodeGroup>
+
+```bash Build and serve
+# Production build
+pnpm run build
+
+# Start production server (after build)
+pnpm run start
+```
+
+```bash Testing and type checking
+# Run unit tests with Vitest
+pnpm run test
+
+# TypeScript type checking (app)
+pnpm run type-check
+
+# Full CI check suite (lint + type-check + test + architecture scan + more)
+pnpm run check
+```
+
+```bash Linting and formatting
+# Run Biome + ESLint checks
+pnpm run lint
+
+# Auto-fix formatting and linting issues
+pnpm run fix
+```
+
+```bash Carrier smoke tests
+# Smoke test the Maersk Puppeteer integration
+pnpm run maersk:smoke:puppeteer
+```
+
+</CodeGroup>
+
+### Script reference
+
+| Script | Description |
+|--------|-------------|
+| `pnpm run dev` | Start local development server with HMR |
+| `pnpm run build` | Compile a production build via Vinxi |
+| `pnpm run start` | Start the compiled production server |
+| `pnpm run test` | Run all unit tests with Vitest |
+| `pnpm run type-check` | Run TypeScript type checking (no emit) |
+| `pnpm run lint` | Run Biome and ESLint checks |
+| `pnpm run check` | Full CI suite: lint, type-check, tests, architecture, complexity, i18n |
+| `pnpm run maersk:smoke:puppeteer` | Smoke test Maersk fetch via Puppeteer |
+
+## Devcontainer support
+
+The repository ships with a `.devcontainer/` configuration that provisions a complete development environment including:
+
+- Node.js and pnpm
+- Chromium (pinned version) for Puppeteer-based Maersk fetching
+- All required environment tooling
+
+To use it, open the repository in VS Code and select **Reopen in Container**, or open it in GitHub Codespaces.
+
+<Note>
+  The Chromium version is pinned in `.devcontainer/devcontainer.json` and installed as an exact package version in the Dockerfile. Do not update Chromium outside of an explicit version bump PR.
+</Note>
+
+After the container starts, run the Maersk Puppeteer smoke test to verify the browser is available:
+
+```bash
+pnpm run maersk:smoke:puppeteer
+```
+
+Expected output:
+
+```
+[maersk-smoke] PASS
+```
+
+A `Browser launch failed` error in the output indicates a browser binary or path issue, not a carrier-side failure. See the [Maersk integration guide](/integrations/maersk) for troubleshooting steps.
+
+## Architecture overview
+
+For a deeper understanding of the codebase structure before contributing, see:
+
+<CardGroup cols={2}>
+  <Card title="Architecture overview" icon="sitemap" href="/architecture/overview">
+    Bounded contexts, capability layer, and dependency rules that govern the codebase.
+  </Card>
+  <Card title="Sync architecture" icon="arrows-rotate" href="/architecture/sync-architecture">
+    How the agent-based async sync pipeline fetches and ingests carrier data.
+  </Card>
+</CardGroup>

@@ -1,0 +1,96 @@
+---
+title: "Maritime event types and their meanings"
+description: "Reference for all canonical event types, covering what each type means, ACTUAL vs EXPECTED classification, and status-neutral events like TERMINAL_MOVE."
+---
+
+Container Tracker maps every carrier event to one of eleven canonical event types. This normalization layer hides carrier-specific labels behind consistent, well-defined semantics — regardless of whether the data comes from Maersk, MSC, CMA CGM, ONE, or PIL. Each event type represents a discrete logistics milestone, not a container state.
+
+## Canonical event types
+
+| Event type | Description | Status-neutral? |
+|-----------|-------------|-----------------|
+| `GATE_IN` | Container entered the terminal | No |
+| `GATE_OUT` | Container left the terminal | No |
+| `LOAD` | Container loaded onto a vessel | No |
+| `DEPARTURE` | Vessel departed from port | No |
+| `ARRIVAL` | Vessel arrived at port | No |
+| `DISCHARGE` | Container unloaded from vessel | No |
+| `TERMINAL_MOVE` | Internal terminal handling (e.g. positioned in/out during transshipment) | Yes |
+| `DELIVERY` | Container delivered to the consignee | No |
+| `EMPTY_RETURN` | Empty container returned to the carrier | No |
+| `CUSTOMS_HOLD` | Container placed on customs hold | No |
+| `CUSTOMS_RELEASE` | Container released by customs | No |
+
+Events are **facts**, not states. They record that something happened (or is predicted to happen) at a point in time — they do not describe what the container currently is.
+
+## ACTUAL vs EXPECTED
+
+Every observation has an `event_time_type` that classifies whether the event is confirmed or predicted:
+
+**ACTUAL** — a confirmed event. The carrier has reported that this milestone occurred. ACTUAL events are the primary source of truth for timeline derivation and status computation.
+
+**EXPECTED** — a carrier prediction. The carrier has provided an estimated time for a future milestone. EXPECTED events are preserved as facts alongside ACTUALs — they are never deleted when a corresponding ACTUAL arrives.
+
+The system manages the relationship between ACTUALs and EXPECTEDs at the series level:
+
+- When an ACTUAL arrives for a series, the EXPECTED observations in that series become **redundant** — they are preserved but are not shown as primary in the timeline.
+- EXPECTED observations whose predicted time has passed without a corresponding ACTUAL are classified as **EXPIRED_EXPECTED**.
+- `EXPIRED_EXPECTED` is a derived classification — it is never persisted as a mutation of the original fact.
+
+<Note>
+  An EXPECTED and a later ACTUAL for the same milestone are two different facts. The fingerprint computation includes `event_time_type` to ensure they are never conflated during deduplication.
+</Note>
+
+## The TERMINAL_MOVE event
+
+`TERMINAL_MOVE` deserves special attention because it behaves differently from every other event type.
+
+<Note>
+  `TERMINAL_MOVE` is **status-neutral** by default. It records operational reality (a container being repositioned within a terminal yard) without advancing the container lifecycle stage on its own.
+</Note>
+
+`TERMINAL_MOVE` is used to represent internal terminal operations such as "Positioned In" and "Positioned Out" — movements that carriers like MSC report as part of their event feed. Without a dedicated type for these, they would need to be mapped to `ARRIVAL` or `DISCHARGE`, which would incorrectly change container status.
+
+`TERMINAL_MOVE` observations:
+- Are preserved as facts in the timeline history
+- Are visible to operators for full operational fidelity
+- Do not independently advance the container status
+- Must not be promoted to `ARRIVAL` or `LOAD` by the UI or any downstream layer
+
+## Transshipment event sequence
+
+A realistic transshipment — where a container is discharged at an intermediate port and loaded onto a second vessel — produces a sequence like this:
+
+```text
+LOAD          (vessel A, origin port)
+DISCHARGE     (vessel A, transshipment port)
+TERMINAL_MOVE (transshipment port, positioned out)
+TERMINAL_MOVE (transshipment port, positioned in)
+LOAD          (vessel B, transshipment port)
+```
+
+The `TERMINAL_MOVE` events keep the yard operations visible without being misinterpreted as lifecycle milestones. This sequence is operationally accurate and fully preserved in the observation history.
+
+<Warning>
+  The UI must not flatten this sequence or attempt to reinterpret `TERMINAL_MOVE` events. The canonical timeline is produced by the backend and consumed as-is.
+</Warning>
+
+## Series and primary selection
+
+Related observations — multiple EXPECTED updates for the same milestone, followed by the eventual ACTUAL — are grouped into a **Series**. A series groups all observations that refer to the same semantic event (same type, same semantic location).
+
+One series produces exactly one **primary** event in the timeline. Primary selection follows the safe-first rule:
+
+1. If any ACTUAL exists in the series → the latest ACTUAL is primary.
+2. If no ACTUAL exists → the latest non-expired EXPECTED is primary.
+
+If a series contains multiple ACTUAL events (a conflict), the series is marked as conflicted and a `data` alert is emitted. Both ACTUALs are preserved — the system never discards conflicting facts.
+
+<CardGroup cols={2}>
+  <Card title="Tracking pipeline" icon="arrow-right-arrow-left" href="/concepts/tracking-pipeline">
+    See how events flow from raw snapshot to derived timeline.
+  </Card>
+  <Card title="Alerts" icon="bell" href="/concepts/alerts">
+    Learn how event conflicts and customs holds trigger alerts.
+  </Card>
+</CardGroup>

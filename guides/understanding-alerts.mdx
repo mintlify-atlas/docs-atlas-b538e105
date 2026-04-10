@@ -1,0 +1,105 @@
+---
+title: "Understand and respond to shipment alerts"
+description: "Learn how Container Tracker categorizes alerts by severity and type, what each category signals operationally, and what actions to take when one fires."
+---
+
+Alerts are automatically derived exceptions that Container Tracker surfaces when carrier data reveals an operational issue. They are calculated by the tracking pipeline from immutable facts — you do not configure them manually, and they cannot be dismissed in a way that deletes the underlying data. The goal is to make sure nothing slips through unnoticed.
+
+## Alert severity levels
+
+Every alert has a severity that tells you how urgently it needs attention:
+
+| Severity | Color | Meaning |
+|----------|-------|---------|
+| `danger` | Red | Immediate attention required — the shipment may be at risk |
+| `warning` | Yellow | Monitor closely — the condition may escalate |
+| `info` | Blue | Informational — no immediate action required |
+| `success` | Green | Positive status change — a previously flagged condition has resolved |
+
+The dashboard sorts shipments by their highest active alert severity so the most critical exceptions appear at the top. In the shipment detail view, alerts are shown in the sidebar panel alongside status and shipment information.
+
+<Warning>
+  Alerts surface conflicts and exceptions in carrier data but do not resolve them automatically. When an alert appears, the system is reporting what the data says — it is up to you to investigate and take action with the carrier or freight forwarder.
+</Warning>
+
+## Alert categories
+
+Alerts are grouped into five categories based on the type of operational exception they represent.
+
+<AccordionGroup>
+  <Accordion title="ETA alerts (eta)">
+    ETA alerts fire when there is a change or concern related to the expected time of arrival at the destination port.
+
+    | Alert | Typical severity | Operator action |
+    |-------|-----------------|-----------------|
+    | ETA delay detected | `warning` or `danger` | Contact the consignee or recipient to update arrival expectations; adjust delivery appointments if needed |
+    | ETA approaching | `info` | Confirm downstream logistics (customs, delivery, warehouse) are ready |
+
+    ETA alerts are **monitoring alerts** — they are time-sensitive and reflect current conditions based on the latest carrier data. They expire when the condition no longer holds (for example when the vessel departs and a new ETA is published).
+  </Accordion>
+  <Accordion title="Movement alerts (movement)">
+    Movement alerts fire when the container's routing changes in a way that may affect the delivery plan.
+
+    | Alert | Typical severity | Operator action |
+    |-------|-----------------|-----------------|
+    | Vessel change | `warning` | Update delivery and inland transport plans to reflect the new vessel schedule |
+    | Transshipment detected | `info` or `warning` | Verify the transshipment port and revised ETA; adjust plans if the transshipment adds time |
+
+    Movement alerts are **fact alerts** — they are derived from carrier data and may appear retroactively if historical data is processed after the fact.
+  </Accordion>
+  <Accordion title="Customs alerts (customs)">
+    Customs alerts fire when the carrier reports a customs-related hold or release event for the container.
+
+    | Alert | Typical severity | Operator action |
+    |-------|-----------------|-----------------|
+    | Customs hold | `danger` | Contact your customs broker immediately; a hold may delay delivery significantly |
+    | Customs release | `success` | The hold has been lifted; confirm that inland delivery can proceed on schedule |
+
+    Customs alerts are **fact alerts** derived from `CUSTOMS_HOLD` and `CUSTOMS_RELEASE` events in the carrier data.
+  </Accordion>
+  <Accordion title="Status alerts (status)">
+    Status alerts fire when the derived container status shows an unexpected or anomalous progression.
+
+    | Alert | Typical severity | Operator action |
+    |-------|-----------------|-----------------|
+    | Unexpected status regression | `warning` or `danger` | Investigate with the carrier — a status moving backward (for example from `IN_TRANSIT` back to `GATE_IN`) may indicate a data error or a real operational reversal |
+
+    Status is always derived from observations. A status regression alert means the sequence of events in the carrier data does not follow the expected lifecycle order.
+  </Accordion>
+  <Accordion title="Data alerts (data)">
+    Data alerts fire when the carrier payload contains information that cannot be cleanly reconciled — such as conflicting facts or a parse failure.
+
+    | Alert | Typical severity | Operator action |
+    |-------|-----------------|-----------------|
+    | Conflicting ACTUAL events | `warning` or `danger` | The carrier has reported the same milestone (for example `LOAD`) more than once with different details; verify the correct event directly with the carrier |
+    | Parse failure | `warning` | The carrier response could not be fully normalized; some events may be missing; re-sync and check if the issue persists |
+
+    Data alerts are raised because the system preserves all facts and exposes inconsistencies rather than silently choosing one version. Both conflicting facts remain in the timeline.
+  </Accordion>
+</AccordionGroup>
+
+## Fact alerts vs monitoring alerts
+
+Not all alerts behave the same way over time. Container Tracker distinguishes two types:
+
+**Fact alerts** are derived from immutable historical events in the carrier data. They can appear retroactively when a sync processes data that covers a past period. For example, a `CUSTOMS_HOLD` event that occurred last week may trigger a customs alert the first time that data is synced. Fact alerts represent historical truth and do not expire on their own.
+
+**Monitoring alerts** are time-sensitive and reflect current conditions evaluated at the time of the sync. An ETA delay alert, for example, is calculated by comparing the latest expected arrival time against the current date. Monitoring alerts expire when the condition no longer holds — they are never generated retroactively.
+
+## Alert indicators on the dashboard
+
+On the dashboard, each process row shows an alert indicator in the severity column. When multiple alerts are active for a process:
+
+- The indicator shows the **dominant alert** (highest severity)
+- Hovering over the indicator shows a tooltip with the dominant alert description and the count of additional alerts (for example: "ETA delay · +2 more alerts")
+
+In the shipment detail view, the full list of active alerts is shown in the alerts sidebar panel.
+
+<CardGroup cols={2}>
+  <Card title="Reading the timeline" icon="list-timeline" href="/guides/reading-timeline">
+    See how conflicts appear in the timeline alongside their data alerts.
+  </Card>
+  <Card title="Sync and refresh" icon="rotate" href="/guides/sync-and-refresh">
+    Trigger a sync to get fresh carrier data and resolve stale alerts.
+  </Card>
+</CardGroup>

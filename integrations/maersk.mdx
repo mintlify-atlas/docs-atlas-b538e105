@@ -1,0 +1,120 @@
+---
+title: "Maersk carrier integration and browser fetching"
+description: "Maersk uses headless Chromium via Puppeteer. Covers the browser fetch flow, devcontainer Chromium setup, and smoke testing with pnpm run maersk:smoke:puppeteer."
+---
+
+The Maersk integration differs from every other carrier in the system: instead of making a direct REST call, the agent launches a headless Chromium browser using Puppeteer, navigates to the Maersk tracking page, and intercepts the API response via Chrome DevTools Protocol (CDP). This approach is necessary because `api.maersk.com/synergy/tracking` is protected by Akamai anti-bot controls that reject automated HTTP clients.
+
+## How Maersk sync works
+
+<Steps>
+  <Step title="Agent launches headless Chromium">
+    The agent calls `createMaerskCaptureService()` from `maersk.puppeteer.fetcher.ts`. Puppeteer launches a Chromium browser with the Stealth plugin to suppress automation signals, using launch args that disable the sandbox and automation-controlled flag.
+
+    The browser executable is resolved from the environment at startup. The resolution order is:
+
+    1. `CHROME_PATH` environment variable
+    2. `CHROMIUM_PATH` environment variable
+    3. Common system candidates (`/usr/bin/chromium`, `/usr/bin/google-chrome`, etc.)
+    4. Puppeteer's bundled browser cache
+
+    If none of these resolve to an executable binary, the fetcher returns a structured error with cause `missing_browser_binary` or `invalid_chrome_path` before any network request is attempted.
+  </Step>
+
+  <Step title="Warmup visit to maersk.com">
+    Before navigating to the tracking URL, the browser visits `https://www.maersk.com` and performs brief mouse movements. This primes any session cookies and reduces the chance of Akamai challenging the next navigation.
+  </Step>
+
+  <Step title="CDP intercepts the tracking API response">
+    A CDP session is opened on the page before navigation. The fetcher listens for `Network.responseReceived` events from `api.maersk.com/synergy/tracking` and captures the highest-scoring response body using a scoring function that favors URLs containing the container number and body content matching the container number.
+
+    The intercepted body, cookies, user-agent, and telemetry data are recorded as `CapturedData`.
+  </Step>
+
+  <Step title="Fallback: direct API navigation">
+    If no matching CDP response is captured after the tracking page load, the browser navigates directly to `https://api.maersk.com/synergy/tracking/<container>` as a fallback. This sometimes succeeds when the tracking page navigation does not trigger the API call.
+  </Step>
+
+  <Step title="Raw payload posted to server">
+    The captured JSON body is returned as a `MaerskCaptureResult`. The agent wraps this in a snapshot and posts it to the server for normalization and persistence.
+  </Step>
+</Steps>
+
+## Devcontainer setup
+
+In the devcontainer, Chromium must be provisioned explicitly. The recommended configuration is:
+
+```json .devcontainer/devcontainer.json
+{
+  "build": {
+    "args": {
+      "CHROMIUM_VERSION": "<pinned-version>"
+    }
+  },
+  "remoteEnv": {
+    "CHROME_PATH": "/usr/bin/chromium"
+  }
+}
+```
+
+<Warning>
+  Do not add Chromium auto-update logic to `post-create.sh` or `post-start.sh`. Version bumps must happen through explicit PRs that update `CHROMIUM_VERSION` and the Dockerfile.
+</Warning>
+
+## Smoke test
+
+Before debugging a Maersk refresh, run the smoke test to validate the browser launch:
+
+```bash
+pnpm run maersk:smoke:puppeteer
+```
+
+The minimum pass criterion is output that does not contain `Browser launch failed`. Provider-side `403` or `502` responses from Maersk's server are acceptable outcomes for this smoke — they confirm the browser launched and reached the carrier.
+
+Expected output on success:
+
+```text
+[maersk-smoke] PASS
+```
+
+## Error codes
+
+| Error cause | Meaning | Fix |
+|-------------|---------|-----|
+| `missing_browser_binary` | No Chrome/Chromium binary found | Install Chromium or set `CHROME_PATH` |
+| `invalid_chrome_path` | `CHROME_PATH` set but not executable | Fix the path or rebuild the devcontainer |
+| `launch_incompatibility` | Puppeteer launched but binary crashed | Confirm binary version compatibility |
+
+## Troubleshooting
+
+**Blank or gray screenshots during diagnostics**
+
+Set `MAERSK_WRITE_DEVTOOLS_JSON=1` to write request/cookie/telemetry diagnostics to `collections/maersk/<container>.json.devtools.json`. Blank screenshots in a sandbox environment are usually a browser runtime constraint — rerun Playwright screenshot commands outside the sandbox.
+
+**Access Denied (Akamai 403)**
+
+If the captured response contains `Access Denied`, the browser session was challenged. The diagnostics file will contain cookie, user-agent, and telemetry fields to help diagnose the session state. Using a warmed Chrome profile reduces the likelihood of this error:
+
+```bash
+mkdir -p /tmp/maersk-profile
+google-chrome --user-data-dir=/tmp/maersk-profile https://www.maersk.com
+# Navigate around, solve any CAPTCHAs, then close Chrome
+# Pass the profile to the refresh endpoint: ?userDataDir=/tmp/maersk-profile
+```
+
+**Browser launch failures in CI or restricted environments**
+
+Ensure `--no-sandbox` and `--disable-setuid-sandbox` are in the launch args. These are set by default in `maersk.puppeteer.fetcher.ts`. If the container does not have a user namespace, sandbox mode will cause an immediate crash.
+
+## Performance note
+
+Maersk syncs are significantly slower than REST carriers due to browser startup and page load time. Plan for 15–60 seconds per container depending on network and Akamai response time, compared to 2–5 seconds for REST carriers.
+
+<CardGroup cols={2}>
+  <Card title="Carrier overview" icon="list" href="/integrations/overview">
+    See all supported carriers and their fetch methods.
+  </Card>
+  <Card title="Sync architecture" icon="arrows-rotate" href="/architecture/sync-architecture">
+    How the agent fetches, posts, and the server ingests snapshots.
+  </Card>
+</CardGroup>

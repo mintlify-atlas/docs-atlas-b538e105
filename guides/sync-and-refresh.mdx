@@ -1,0 +1,87 @@
+---
+title: "Sync containers and refresh carrier tracking data"
+description: "Learn how Container Tracker fetches carrier data asynchronously, how to trigger a sync for a container or process, and what sync status indicators mean."
+---
+
+Syncing is how Container Tracker retrieves the latest tracking data from a carrier. When you trigger a sync, a background agent fetches the raw carrier payload and posts it back to the server, which normalizes it, updates the timeline, and recalculates status and alerts. The UI updates automatically — you do not need to refresh the page.
+
+## How sync works
+
+Container Tracker uses an agent-based architecture to fetch carrier data. Here is what happens when a sync is triggered:
+
+<Info>
+  The agent runs as a background process separate from the main server. It continuously polls for queued sync requests, fetches the carrier payload, and posts the raw data back to the server for processing. The server — not the agent — is responsible for normalization, timeline derivation, status, and alerts.
+</Info>
+
+1. The UI (or an API call) enqueues a sync request into the `sync_requests` queue.
+2. The agent leases available targets from the queue.
+3. The agent fetches the raw payload from the carrier API (or browser, for Maersk).
+4. The agent posts the raw payload to the server's ingest endpoint.
+5. The server normalizes the data into observations, runs the tracking pipeline, and marks the sync request as done.
+6. The UI sees the sync status change via a realtime Supabase connection and refetches the process read model.
+
+<Note>
+  Because sync is asynchronous, the UI transitions through status states while the agent works. You do not need to stay on the page — the realtime connection delivers the update as soon as the agent finishes, even if you navigate away and come back.
+</Note>
+
+## Triggering a sync
+
+<Steps>
+  <Step title="Choose the scope">
+    Decide whether you want to sync a single container, all containers in a process, or all active shipments:
+
+    - **Single container** — from the shipment detail view, find the container and use its sync action
+    - **Entire process** — from the process detail view or dashboard row, use the process-level sync action to queue all containers at once
+    - **All active shipments** — from the dashboard, use the global sync action to queue every active container across all processes
+  </Step>
+  <Step title="Trigger the sync">
+    Click the sync button for the scope you chose. The request is enqueued immediately and the affected containers show a **Pending** status indicator.
+  </Step>
+  <Step title="Wait for the agent">
+    The sync status updates automatically as the agent works through the queue. You will see the status move from **Pending** → **In progress** → **Done** (or **Failed**). No page refresh is required.
+  </Step>
+  <Step title="Review the updated timeline">
+    Once the sync completes, the timeline and alert panels update with the latest carrier data. New observations are appended; nothing from the previous sync is removed.
+  </Step>
+</Steps>
+
+## Sync status indicators
+
+Each container and process shows a sync status that reflects where it is in the queue:
+
+| Status | What it means |
+|--------|--------------|
+| **Pending** | The sync request is queued and waiting for the agent to pick it up |
+| **In progress** | The agent has leased the target and is currently fetching from the carrier |
+| **Done** | The carrier payload was ingested successfully; the timeline has been updated |
+| **Failed** | The agent encountered a fetch error; a retry action is available |
+
+If a sync fails, you can retry from the same location where you triggered the original sync. Persistent failures may indicate a carrier-side issue (for example a rate limit or an outage).
+
+## When to sync
+
+You do not need to sync continuously, but certain situations call for it:
+
+- **After creating a new process** — the first sync fetches the initial carrier data and populates the timeline
+- **When expecting a milestone update** — for example before or after a vessel departure, arrival, or customs event
+- **When alerts suggest stale data** — if the timeline shows expired predictions (EXPIRED_EXPECTED) or a `data` alert about a parse failure, a fresh sync may resolve it
+- **After a carrier data correction** — if you know the carrier has corrected a tracking error on their end, sync to pull the updated data
+
+## Sync frequency considerations
+
+The system deduplicates sync requests — if you trigger a sync for a container that is already pending or in progress, the new request may reuse the existing queue entry rather than creating a duplicate.
+
+Some carriers apply rate limits on their tracking APIs. The agent handles these transparently; you do not need to manage rate limiting yourself. However, syncing a large number of containers in a short window may result in some requests queuing for longer before the agent can process them.
+
+<Note>
+  **Maersk (MAEU)** uses a browser-based fetch method (Puppeteer) rather than a REST API. Maersk syncs take longer than other carriers and may occasionally time out if the carrier's web interface is slow. If a Maersk sync fails, wait a few minutes before retrying.
+</Note>
+
+<CardGroup cols={2}>
+  <Card title="Managing shipments" icon="ship" href="/guides/managing-shipments">
+    Create and manage the processes that Container Tracker syncs.
+  </Card>
+  <Card title="Reading the timeline" icon="list-timeline" href="/guides/reading-timeline">
+    Understand what changes in the timeline after a sync completes.
+  </Card>
+</CardGroup>

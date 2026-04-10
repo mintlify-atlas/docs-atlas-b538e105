@@ -1,97 +1,83 @@
 ---
-title: "Introduction"
-description: "Welcome to the new home for your documentation"
+title: "Container Tracker: Maritime Tracking for Operators"
+description: "Container Tracker consolidates carrier APIs into one auditable panel with deterministic timelines, derived alerts, and append-only audit history."
 ---
 
-## Setting up
+Container Tracker is an operational maritime tracking platform built for logistics teams who need accurate, auditable shipment visibility. It ingests raw carrier data as immutable snapshots, normalizes events across heterogeneous APIs, and derives timelines, statuses, and alerts deterministically — without guessing or hiding conflicts.
 
-Get your documentation site up and running in minutes.
-
-<Card
-  title="Start here"
-  icon="rocket"
-  href="/quickstart"
-  horizontal
->
-  Follow our three step quickstart guide.
-</Card>
-
-## Make it yours
-
-Design a docs site that looks great and empowers your users.
-
-<Columns cols={2}>
-  <Card
-    title="Edit locally"
-    icon="pen-to-square"
-    href="/development"
-  >
-    Edit your docs locally and preview them in real time.
+<CardGroup cols={2}>
+  <Card title="Quick Start" icon="rocket" href="/quickstart">
+    Track your first container in minutes — from creating a shipment to reading the timeline.
   </Card>
-  <Card
-    title="Customize your site"
-    icon="palette"
-    href="/essentials/settings"
-  >
-    Customize the design and colors of your site to match your brand.
+  <Card title="Core Concepts" icon="book" href="/concepts/domain-model">
+    Understand snapshots, observations, timelines, and how domain truth flows through the system.
   </Card>
-    <Card
-    title="Set up navigation"
-    icon="map"
-    href="/essentials/navigation"
-  >
-    Organize your docs to help users find what they need and succeed with your product.
+  <Card title="Operator Guide" icon="gauge" href="/guides/managing-shipments">
+    Learn how to manage shipments, read timelines, respond to alerts, and trigger syncs.
   </Card>
-  <Card
-    title="API documentation"
-    icon="terminal"
-    href="/api-reference/introduction"
-  >
-    Auto-generate API documentation from OpenAPI specifications.
+  <Card title="API Reference" icon="code" href="/api/processes">
+    Explore the full REST API for processes, containers, tracking, and sync.
   </Card>
-</Columns>
+</CardGroup>
 
-## Create beautiful pages
+## How it works
 
-Everything you need to create world-class documentation.
+Container Tracker follows a strict, one-way data pipeline. Every piece of carrier data enters as a raw snapshot and flows through normalization, derivation, and presentation — never the other way around.
 
-<Columns cols={2}>
-  <Card
-    title="Write with MDX"
-    icon="pen-fancy"
-    href="/essentials/markdown"
-  >
-    Use MDX to style your docs pages.
-  </Card>
-  <Card
-    title="Code samples"
-    icon="code"
-    href="/essentials/code"
-  >
-    Add sample code to demonstrate how to use your product.
-  </Card>
-  <Card
-    title="Images"
-    icon="image"
-    href="/essentials/images"
-  >
-    Display images and other media.
-  </Card>
-  <Card
-    title="Reusable snippets"
-    icon="recycle"
-    href="/essentials/reusable-snippets"
-  >
-    Write once and reuse across your docs.
-  </Card>
-</Columns>
+```
+Snapshot → Observation → Timeline → Status → Alerts
+```
 
-## Need inspiration?
+<Steps>
+  <Step title="Create a shipment process">
+    Register a shipment with its reference, origin, destination, carrier, and container numbers. Container Tracker immediately begins managing tracking state for each container.
+  </Step>
+  <Step title="Sync carrier data">
+    Trigger a sync to fetch the latest data from the carrier API. The agent retrieves the raw payload and posts it back to the server for ingestion and normalization.
+  </Step>
+  <Step title="Review the timeline">
+    The shipment detail view shows a chronological timeline of ACTUAL and EXPECTED events, grouped by operational phase (pre-carriage, vessel, transshipment, delivery).
+  </Step>
+  <Step title="Act on alerts">
+    Alerts fire automatically when exceptions are detected — ETA delays, customs holds, vessel changes, or conflicting data. Operators see exactly what changed and when.
+  </Step>
+</Steps>
 
-<Card
-  title="See complete examples"
-  icon="stars"
-  href="https://mintlify.com/customers"
->
-  Browse our showcase of exceptional documentation sites.
-</Card>
+## Key capabilities
+
+<CardGroup cols={2}>
+  <Card title="Immutable audit trail" icon="shield-check">
+    Every raw carrier payload is preserved as a snapshot. Observations are append-only. Nothing is deleted or overwritten.
+  </Card>
+  <Card title="ACTUAL vs EXPECTED" icon="calendar-check">
+    Events are classified as confirmed (ACTUAL) or predicted (EXPECTED). The system preserves both and marks expired predictions explicitly.
+  </Card>
+  <Card title="Multi-carrier support" icon="ship">
+    Supports Maersk, MSC, CMA CGM, ONE, and PIL out of the box, each with a dedicated fetcher and normalizer.
+  </Card>
+  <Card title="Real-time sync status" icon="bolt">
+    UI updates via Supabase Postgres realtime as the agent processes sync requests — no manual refresh needed.
+  </Card>
+  <Card title="Conflict visibility" icon="triangle-exclamation">
+    When carrier data conflicts — multiple ACTUALs, parse failures, or data gaps — alerts surface the issue rather than silently resolving it.
+  </Card>
+  <Card title="Timeline-first UI" icon="list-timeline">
+    The shipment view is organized chronologically. Supporting metadata (status, alerts, shipment info) stays in sidebar panels without interrupting the timeline flow.
+  </Card>
+</CardGroup>
+
+## Supported carriers
+
+Container Tracker currently supports the following carriers with full fetch-normalize-ingest pipelines:
+
+| Carrier | Code | Fetch Method |
+|---------|------|-------------|
+| Maersk | MAEU | Browser/Puppeteer |
+| MSC | MSCU | REST API |
+| CMA CGM | CMAU | REST API |
+| ONE | ONEY | REST API |
+| PIL | PILU | REST API |
+
+<Note>
+  All carriers go through the same canonical pipeline: raw snapshot → normalized observations → derived timeline/status/alerts. Carrier-specific behavior is isolated in fetcher and normalizer files and never leaks into domain logic.
+</Note>

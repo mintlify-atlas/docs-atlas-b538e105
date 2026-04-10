@@ -1,0 +1,116 @@
+---
+title: "Bounded contexts: process, container, and tracking"
+description: "How the three bounded contexts divide semantic ownership, and the rules that prevent capabilities and modules from crossing those boundaries."
+---
+
+Container Tracker uses three bounded contexts (BCs), each owning a distinct slice of the domain. The `process` BC groups shipments. The `container` BC owns container identity. The `tracking` BC is the single source of truth for all carrier data — snapshots, observations, timeline, status, and alerts. No BC reaches into another's domain layer, and no module ever depends on a capability.
+
+<Tabs>
+  <Tab title="process">
+    ## Process BC
+
+    The `process` module owns shipment grouping semantics. A process ties together a reference number, origin, destination, carrier, and a set of containers. It exposes read models for listing processes and rendering process detail.
+
+    **What it owns:**
+    - Shipment grouping logic and process-level metadata
+    - Process list and process detail read models
+    - Enqueue orchestration for per-process refresh requests
+
+    **What it does not own:**
+    - Tracking logic (timeline, status, alerts)
+    - Container identity resolution
+    - Carrier integration
+
+    **Key entities:**
+
+    | Entity | Core fields |
+    |--------|-------------|
+    | `ProcessEntity` | reference, origin, destination, carrier, container IDs |
+    | `ProcessListItemProjection` | summary read model for list views |
+    | `ProcessDetailReadModel` | composed read model for shipment detail (tracking data injected by process HTTP layer) |
+
+    <Note>
+      The process HTTP controller currently composes process and tracking data directly. The canonical direction is to move that cross-BC orchestration into a dedicated capability. See the sync architecture boundaries doc for details.
+    </Note>
+  </Tab>
+
+  <Tab title="container">
+    ## Container BC
+
+    The `container` module owns container identity and its association to a process. It is the authority on whether a container number is valid, whether it exists in the system, and which process it belongs to.
+
+    **What it owns:**
+    - Container entity lifecycle (create, reconcile, delete)
+    - Existence checks and number validation
+    - Process association
+
+    **What it does not own:**
+    - Tracking status, alerts, or timeline
+    - Carrier-specific behavior
+    - Any derivation from snapshots or observations
+
+    **Key entities:**
+
+    | Entity | Core fields |
+    |--------|-------------|
+    | `ContainerEntity` | container number, carrier code, process ID |
+
+    Use cases include `createContainer`, `reconcileForProcess`, `findContainersByNumber`, and `checkContainerExistence`. The container facade composes these use cases without adding domain rules.
+  </Tab>
+
+  <Tab title="tracking">
+    ## Tracking BC
+
+    The `tracking` module owns all domain truth for carrier tracking. Every piece of data derived from a carrier payload originates here and stays here. No other BC or capability recomputes timeline, status, or alerts.
+
+    **What it owns:**
+    - Snapshot ingestion and immutability enforcement
+    - Observation normalization, fingerprinting, and deduplication
+    - Event series classification
+    - Timeline derivation with safe-first primary selection (`ACTUAL` → `EXPECTED` → `EXPIRED_EXPECTED`)
+    - Status derivation (never persisted as primary truth)
+    - Alert detection — fact alerts (retroactive-capable) and monitoring alerts (time-dependent, never retroactive)
+    - Carrier integration: fetchers, normalizers, provider registry
+
+    **Timeline derivation rules:**
+
+    | Condition | Primary selected |
+    |-----------|-----------------|
+    | One or more ACTUAL in series | Latest ACTUAL |
+    | No ACTUAL, valid EXPECTED exists | Latest valid EXPECTED |
+    | EXPECTED is in the past with no ACTUAL | Derived as `EXPIRED_EXPECTED` |
+    | Multiple ACTUAL in same series | Conflict — all facts preserved, uncertainty signaled |
+
+    **What it does not do:**
+    - Generate human-readable labels or formatted dates
+    - Perform i18n
+    - Store status as a primary field
+
+    <Warning>
+      `EXPIRED_EXPECTED` is a derived state computed at read time. It is never persisted as a fact mutation. Deleting or overwriting EXPECTED observations to "clean up" the timeline is a domain invariant violation.
+    </Warning>
+  </Tab>
+</Tabs>
+
+## Capabilities vs modules
+
+Capabilities (under `src/capabilities/`) orchestrate work across bounded contexts. They compose read models, provide feature-level behavior (search, dashboard, sync), and do not define canonical domain rules.
+
+The boundary rule is:
+
+- Capabilities may import `modules/*/application` layer only.
+- Capabilities must not import `modules/*/domain` directly.
+- Modules must never depend on capabilities.
+
+## Dependency rules
+
+| Allowed | Forbidden |
+|---------|-----------|
+| capabilities → modules/application | modules → capabilities |
+| modules/application → modules/domain | modules/domain → shared/ui |
+| modules/infrastructure → modules/domain | cross-BC domain imports |
+| modules/interface → modules/application | capabilities → modules/domain |
+
+<Info>
+  If two bounded contexts need the same type, prefer duplication over semantic coupling. Only extract a shared kernel in `shared/domain/` when there is an explicit, stable abstraction that does not carry business rules. The default policy is to duplicate.
+</Info>

@@ -1,0 +1,104 @@
+---
+title: "Read and interpret the shipment timeline"
+description: "Understand the timeline view in Container Tracker — how events are grouped by phase, what ACTUAL and EXPECTED tags mean, and how to spot conflicts."
+---
+
+The timeline is the primary operational artifact in the shipment detail view. It shows every tracking event for a container in chronological order, grouped by operational phase. Rather than summarizing where a container is, the timeline shows the full factual record of where it has been and what is expected next — giving you an auditable, explainable view of the entire journey.
+
+## Timeline layout
+
+The shipment detail view uses a two-column layout on desktop:
+
+- **Main column** — container selector and the timeline
+- **Sidebar** — current status, active alerts, and shipment information
+
+The timeline is always first in reading order. Supporting metadata in the sidebar provides context without interrupting the chronological flow.
+
+### Operational phases
+
+Events in the timeline are grouped into operational phases that reflect the container's journey:
+
+| Phase | What it covers |
+|-------|---------------|
+| Pre-carriage | Gate-in, booking, inland transport before vessel loading |
+| Vessel / Voyage | Loading, departure, arrival, and discharge at the main port |
+| Transshipment | Discharge, terminal moves, and reload at an intermediate port |
+| Post-carriage / Delivery | Final discharge, delivery, and empty return |
+
+Each phase may contain multiple events. When the carrier provides grouping, the timeline preserves it exactly — phases are not reconstructed by the UI.
+
+### What each event shows
+
+Every event in the timeline displays:
+
+- **Event type** — the logistics milestone (for example `LOAD`, `DEPARTURE`, `DISCHARGE`, `CUSTOMS_HOLD`)
+- **Location** — the port or terminal where the event occurred or is expected
+- **Vessel / Voyage** — the vessel name and voyage number, when applicable
+- **Event time** — the date and time of the event
+- **ACTUAL or EXPECTED tag** — whether the event is confirmed by the carrier or a carrier prediction
+
+## ACTUAL vs EXPECTED events
+
+Understanding the difference between ACTUAL and EXPECTED is central to reading the timeline correctly.
+
+<Tabs>
+  <Tab title="With ACTUAL events">
+    When the carrier has confirmed a milestone, the event is tagged **ACTUAL**. This means the carrier's system reported that the event happened at that time and location.
+
+    ACTUAL events are the primary source of truth. When an ACTUAL exists for a milestone, it is displayed prominently as the primary event for that step in the journey.
+
+    If more than one ACTUAL event exists for the same milestone, the timeline shows both facts and surfaces a **data alert** — this is a conflict, not an error in the UI. The system preserves all facts and signals the inconsistency rather than silently picking one.
+  </Tab>
+  <Tab title="With EXPECTED events only">
+    When the carrier has not yet confirmed a milestone, the event is tagged **EXPECTED**. This is the carrier's prediction for when and where that milestone will occur.
+
+    The most recent valid EXPECTED event becomes the primary for that step. Earlier EXPECTED events remain in the timeline as part of the full audit record.
+
+    Once a prediction's target time has passed without a corresponding ACTUAL, it becomes an **EXPIRED_EXPECTED** and is displayed with a distinct visual treatment to signal that the prediction was not fulfilled in time. EXPIRED_EXPECTED is a display state — it is never written back to the data.
+  </Tab>
+</Tabs>
+
+<Note>
+  The UI never re-derives or reclassifies events. The ACTUAL / EXPECTED classification and the primary event selection are always produced by the backend tracking pipeline and consumed directly by the timeline. If a classification looks wrong, the source of truth is the carrier data and the normalization pipeline — not the display layer.
+</Note>
+
+## Reading the primary event
+
+For each milestone in the journey, the timeline selects one event as the primary:
+
+- **If one or more ACTUALs exist** — the latest ACTUAL is the primary. Earlier ACTUALs remain visible but are secondary.
+- **If no ACTUAL exists** — the latest valid EXPECTED is the primary. Expired or superseded EXPECTEDs remain visible as history.
+
+This means the primary event always reflects the most operationally relevant fact for that milestone — confirmed when possible, predicted when no confirmation exists yet.
+
+## Conflict indicators
+
+When the carrier sends conflicting data, the timeline shows both facts and raises an alert instead of hiding the discrepancy. You may see:
+
+- **Multiple ACTUALs for the same milestone** — the carrier has reported the same event (for example `LOAD`) more than once with different details. Both events are displayed and a `data` category alert is raised.
+- **Parse failures** — the carrier payload could not be fully normalized. A `data` alert is raised and the affected events may be incomplete.
+
+The system's rule is: conflicts are exposed, not resolved automatically. If you see conflicting events, verify the correct data with your carrier or freight forwarder.
+
+## Transshipment timeline example
+
+A transshipment involves the container moving through an intermediate port between the origin and the destination. A typical transshipment sequence in the timeline looks like this:
+
+```text
+LOAD           → vessel A departs origin port
+DISCHARGE      → vessel A arrives at transshipment port
+TERMINAL_MOVE  → container repositioned within terminal yard
+TERMINAL_MOVE  → container repositioned again (e.g., to loading area)
+LOAD           → vessel B departs transshipment port toward destination
+```
+
+`TERMINAL_MOVE` events keep yard operations visible in the timeline. They represent internal terminal handling and do not advance the container's lifecycle status on their own — they are operational facts, not status changes.
+
+<CardGroup cols={2}>
+  <Card title="Understanding alerts" icon="triangle-exclamation" href="/guides/understanding-alerts">
+    Learn what alert categories mean and how to act on them.
+  </Card>
+  <Card title="Sync and refresh" icon="rotate" href="/guides/sync-and-refresh">
+    Keep timeline data current by triggering carrier syncs.
+  </Card>
+</CardGroup>

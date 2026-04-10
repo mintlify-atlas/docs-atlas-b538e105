@@ -1,0 +1,251 @@
+---
+title: "Add a new carrier provider to Container Tracker"
+description: "End-to-end checklist for adding a new carrier: domain registries, fetcher, normalizer, agent runtime wiring, database migrations, and UI carrier catalogs."
+---
+
+Adding a carrier to Container Tracker is more than writing a fetcher. The system has multiple registries, schemas, and database constraints that each independently gate whether a provider can be fetched, enqueued, normalized, and displayed. Missing any one of them causes runtime failures — not compile errors. This guide walks through every layer in the correct order.
+
+## The canonical pipeline must be preserved
+
+Every provider must fit the same processing flow without exception:
+
+```text
+Snapshot → Observation → Series → Timeline → Status → Alerts
+```
+
+Do not bypass this pipeline by:
+- Deriving status inside the fetcher
+- Deriving timeline semantics inside the UI
+- Persisting provider-specific DTOs as canonical truth
+
+Provider-specific behavior belongs exclusively in the fetcher and normalizer layers. Everything downstream is carrier-agnostic.
+
+<Warning>
+  Missing any one registry (domain, sync, HTTP schema, agent capability) causes the runtime to break in ways that are hard to trace. The system will compile successfully while silently failing at runtime — for example, the agent never receiving targets for the new provider, or snapshots being stored but normalization never running.
+</Warning>
+
+## Implementation checklist
+
+<Steps>
+  <Step title="Add provider identity to domain and sync registries">
+    Register the provider string in every location that gates sync behavior. A provider that is missing from any one of these will silently fail at that layer:
+
+    - `src/modules/tracking/domain/model/provider.ts` — the domain-owned provider type
+    - `src/modules/tracking/infrastructure/carriers/fetchers/is-rest-carrier.ts` — marks the provider as REST-based (or not)
+    - `src/modules/tracking/infrastructure/carriers/fetchers/rest.fetchers.ts` — wires the REST fetch function
+    - `src/capabilities/sync/application/ports/sync-queue.port.ts` — the sync queue provider enum
+
+    After this step, run the search commands below to verify you have not missed any union type or registry that references existing providers.
+  </Step>
+
+  <Step title="Create the provider fetcher and schemas">
+    Create the fetcher in:
+
+    ```text
+    src/modules/tracking/infrastructure/carriers/fetchers/<provider>.fetcher.ts
+    ```
+
+    Rules for fetchers:
+    - Isolate all provider-specific headers, retries, timeouts, and authentication quirks here
+    - Validate external payloads at the transport boundary with Zod
+    - Preserve the raw payload structure — do not transform before storing
+    - Return `parseError` for business/validation problems when the transport succeeded
+    - Handle partial failures explicitly — do not silently discard incomplete data
+
+    Create the Zod schema in:
+
+    ```text
+    src/modules/tracking/infrastructure/carriers/schemas/api/<provider>.api.schema.ts
+    ```
+
+    Keep provider DTOs confined to the infra layer. Do not leak raw DTO shapes into domain or application contracts.
+  </Step>
+
+  <Step title="Define the raw snapshot contract">
+    If the provider uses multiple endpoints, persist a consolidated raw snapshot that keeps all original payloads intact:
+
+    ```json
+    {
+      "provider": "<provider>",
+      "search": {},
+      "secondaryEndpoint": {},
+      "events": {},
+      "requestMeta": {},
+      "endpointMeta": {}
+    }
+    ```
+
+    Do not collapse different endpoint responses into a single flattened DTO. Keep each endpoint's semantics separate so failures are traceable per endpoint.
+  </Step>
+
+  <Step title="Implement the normalizer, mapping table, and temporal parser">
+    Create three files in `src/modules/tracking/infrastructure/carriers/normalizers/`:
+
+    - `<provider>.normalizer.ts` — main normalization logic; emits `ObservationDraft[]` only
+    - `<provider>.mapping.ts` — event type mapping table; maps provider labels or IDs to canonical types
+    - `<provider>.temporal.ts` — date/time parsing specific to this provider's formats
+
+    Rules for normalizers:
+    - Emit only canonical `ObservationDraft` objects — never provider-specific types
+    - Keep provider-specific labels in `carrier_label` for audit and UI transparency
+    - Degrade unknown provider events to `OTHER` — never crash the sync
+    - Do not invent canonical types the domain does not yet own
+    - Centralize all provider-specific parsing here — do not spread it across unrelated files
+
+    See [Implement a carrier event normalizer](/integrations/normalizer) for the full normalizer contract.
+  </Step>
+
+  <Step title="Register the normalizer in normalizeSnapshot()">
+    Add the new provider's normalizer to:
+
+    ```text
+    src/modules/tracking/features/observation/application/orchestration/normalizeSnapshot.ts
+    ```
+
+    If this step is skipped, raw snapshots will be stored successfully but no observations will ever be derived from them. This is one of the most common failure modes.
+  </Step>
+
+  <Step title="Wire agent and runtime dispatch, and HTTP schemas">
+    Register the provider in all HTTP interface files and the agent runtime:
+
+    - `src/modules/tracking/interface/http/refresh.schemas.ts`
+    - `src/modules/tracking/interface/http/agent-sync.schemas.ts`
+    - `src/modules/tracking/interface/http/agent-sync.controllers.ts`
+    - `src/modules/tracking/interface/http/agent-enroll.controllers.bootstrap.ts`
+    - `tools/agent/agent.ts`
+
+    Also update the sync application layer:
+
+    - `src/capabilities/sync/application/services/sync-target-resolver.service.ts`
+    - `src/capabilities/sync/application/usecases/refresh-process.usecase.ts`
+
+    See [Wire a provider into the agent sync runtime](/integrations/agent-runtime) for full details on each file.
+  </Step>
+
+  <Step title="Add database migrations and backfills">
+    New tracking providers typically require at least one migration. Common concerns:
+
+    - `sync_requests.provider` check constraint — add the new provider value
+    - `tracking_agents.capabilities` backfill — ensure existing agent rows include the new provider
+    - Paced scheduler provider whitelists
+    - Container/process carrier backfills for rows that already exist
+
+    Example migration file pattern:
+
+    ```text
+    supabase/migrations/<date>_add_<provider>_provider_support.sql
+    supabase/migrations/<date>_backfill_container_carriers_<provider>.sql
+    ```
+
+    Do not rely only on code changes when persisted data already exists. If `containers.carrier_code` or agent capability rows are stale, the runtime will behave correctly for new data but fail silently on existing rows.
+  </Step>
+
+  <Step title="Update process and UI carrier catalogs">
+    If the provider is user-visible in process management or the global UI, update the carrier catalog and display helpers:
+
+    - `src/modules/process/interface/http/process.schemas.ts`
+    - `src/modules/process/ui/carrierCatalog.ts`
+    - `src/shared/utils/carrierDisplay.ts`
+    - `src/shared/utils/carrier.ts`
+
+    UI touchpoints to check: process create/edit dialog, shipment header cards, dashboard tables, search overlay, external carrier tracking links.
+
+    <Note>
+      UI label support is separate from tracking capability. A provider added only to the backend is not end-to-end if users cannot select or recognize it in the UI.
+    </Note>
+  </Step>
+
+  <Step title="Add tests">
+    Provider work is only complete when the full test matrix is covered:
+
+    **Unit tests**: schema parsing, fetcher validation/error handling, event mapping, temporal normalization, fallback behavior for unknown/partial data.
+
+    **Integration tests**: raw snapshot to `ObservationDraft[]`, expected behavior, timeline/status/alerts remain canonical after provider data enters the pipeline, multi-endpoint reconciliation when applicable.
+
+    **Runtime/sync tests**: refresh and sync resolver accept the provider, agent target schemas accept the provider, agent capability list includes the provider, queue dedupe still works.
+
+    **UI tests** (if user-facing): carrier dropdown exposes the provider, display labels are stable, no broken raw codes appear in dashboard or shipment views.
+  </Step>
+
+  <Step title="Smoke the real refresh and sync path end to end">
+    Trigger a real sync for a container known to be with this carrier and verify that:
+    - The agent fetches and posts the snapshot
+    - The snapshot is stored with the correct provider
+    - Observations are derived
+    - The timeline reflects the expected events
+    - No parse errors appear in the snapshot record
+    - Alerts fire correctly for any anomalies in the test data
+  </Step>
+</Steps>
+
+## Key files to update
+
+| File | Purpose |
+|------|---------|
+| `src/modules/tracking/domain/model/provider.ts` | Domain provider type |
+| `src/modules/tracking/infrastructure/carriers/fetchers/is-rest-carrier.ts` | REST carrier flag |
+| `src/modules/tracking/infrastructure/carriers/fetchers/rest.fetchers.ts` | REST fetch dispatch |
+| `src/capabilities/sync/application/ports/sync-queue.port.ts` | Sync queue enum |
+| `src/modules/tracking/interface/http/refresh.schemas.ts` | HTTP refresh schema |
+| `src/modules/tracking/interface/http/agent-sync.schemas.ts` | Agent sync schema |
+| `src/modules/tracking/interface/http/agent-sync.controllers.ts` | Agent sync controller |
+| `tools/agent/agent.ts` | Agent runtime dispatch |
+
+## Useful search commands
+
+When adding a provider, run these searches to find all locations that reference existing providers and confirm your new provider is covered in each:
+
+```bash
+rg -n "SupportedSyncProvider|ProviderSchema|AgentProviderSchema|PROCESSABLE_PROVIDER_ORDER" src tools
+rg -n "is-rest-carrier|rest.fetchers|normalizeSnapshot|carrierCatalog|carrierDisplay|carrierTrackUrl" src
+rg -n "provider in \\('|capabilities @>|target_provider" supabase/migrations
+rg -n "msc|maersk|cmacgm|pil|one" src tools supabase
+```
+
+Compare the hits for an existing provider (e.g., `one`) against your new provider. The sets should be equivalent.
+
+## Common failure modes
+
+<AccordionGroup>
+  <Accordion title="Provider accepted in one route but rejected in another">
+    You added the provider to one HTTP schema or union type but missed another. Review every provider enum and registry listed above.
+  </Accordion>
+  <Accordion title="Agent never receives targets for the new provider">
+    The agent capabilities or processable provider order was not updated. Check `tools/agent/agent.ts` and the agent capabilities backfill migration.
+  </Accordion>
+  <Accordion title="Snapshot stored but no observations derived">
+    The normalizer was not registered in `normalizeSnapshot()`. Add the provider case to that function.
+  </Accordion>
+  <Accordion title="Refresh fails with provider mismatch">
+    The `containers.carrier_code` rows are stale — they still reference the old carrier. Add a backfill migration and update `update-container-carrier.usecase.ts`.
+  </Accordion>
+  <Accordion title="UI shows unknown or missing provider">
+    The backend supports the provider but the process carrier catalog and display helpers have not been updated. Update `carrierCatalog.ts`, `carrierDisplay.ts`, and `carrier.ts`.
+  </Accordion>
+</AccordionGroup>
+
+## Reference implementation: ONE
+
+The ONE rollout is the best reference because it touched every layer listed in this guide. When you are unsure whether a step is complete, find the ONE counterpart file and compare:
+
+```text
+src/modules/tracking/infrastructure/carriers/fetchers/one.fetcher.ts
+src/modules/tracking/infrastructure/carriers/schemas/api/one.api.schema.ts
+src/modules/tracking/infrastructure/carriers/normalizers/one.normalizer.ts
+src/modules/tracking/infrastructure/carriers/normalizers/one.mapping.ts
+src/modules/tracking/infrastructure/carriers/normalizers/one.temporal.ts
+supabase/migrations/20260402_02_add_one_provider_support.sql
+supabase/migrations/20260402_03_backfill_container_carriers_from_processes.sql
+```
+
+<CardGroup cols={2}>
+  <Card title="Implement a normalizer" icon="code" href="/integrations/normalizer">
+    Detailed guide to writing the normalizer, mapping table, and temporal parser.
+  </Card>
+  <Card title="Wire the agent runtime" icon="plug" href="/integrations/agent-runtime">
+    Register the provider in HTTP schemas, agent capabilities, and the sync queue.
+  </Card>
+  <Card title="ONE integration" icon="globe" href="/integrations/one">
+    The canonical reference implementation — read this first.
+  </Card>
+</CardGroup>

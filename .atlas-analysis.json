@@ -1,0 +1,117 @@
+{
+  "projectType": "saas",
+  "projectName": "Container Tracker",
+  "projectDescription": "An operational maritime container tracking platform that ingests carrier data as immutable snapshots, derives timelines and alerts deterministically, and surfaces shipping exceptions to operators with full audit history.",
+  "theme": "luma",
+  "primaryColor": "#3a3a64",
+  "lightColor": "#bdbeca",
+  "darkColor": "#62646e",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Getting Started",
+            "pages": [
+              "introduction",
+              "quickstart",
+              "installation"
+            ]
+          },
+          {
+            "group": "Core Concepts",
+            "pages": [
+              "concepts/domain-model",
+              "concepts/tracking-pipeline",
+              "concepts/event-types",
+              "concepts/alerts"
+            ]
+          },
+          {
+            "group": "Operator Guide",
+            "pages": [
+              "guides/managing-shipments",
+              "guides/reading-timeline",
+              "guides/understanding-alerts",
+              "guides/sync-and-refresh"
+            ]
+          },
+          {
+            "group": "Architecture",
+            "pages": [
+              "architecture/overview",
+              "architecture/bounded-contexts",
+              "architecture/sync-architecture"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "Integrations",
+        "groups": [
+          {
+            "group": "Carrier Providers",
+            "pages": [
+              "integrations/overview",
+              "integrations/maersk",
+              "integrations/msc",
+              "integrations/cma-cgm",
+              "integrations/one",
+              "integrations/pil"
+            ]
+          },
+          {
+            "group": "Adding a Provider",
+            "pages": [
+              "integrations/provider-guide",
+              "integrations/normalizer",
+              "integrations/agent-runtime"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "API Reference",
+        "groups": [
+          {
+            "group": "Processes & Containers",
+            "pages": [
+              "api/processes",
+              "api/containers"
+            ]
+          },
+          {
+            "group": "Tracking & Sync",
+            "pages": [
+              "api/refresh",
+              "api/snapshots",
+              "api/alerts",
+              "api/agent-targets"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Immutable snapshot ingestion from heterogeneous carrier APIs",
+    "Deterministic timeline, status, and alert derivation from append-only observations",
+    "ACTUAL vs EXPECTED event tracking with conflict visibility",
+    "Multi-carrier support: Maersk, MSC, CMA CGM, ONE, PIL",
+    "Agent-based asynchronous sync pipeline with queue-backed deduplication",
+    "Full audit trail — facts are never deleted or overwritten",
+    "Real-time UI updates via Supabase Postgres realtime",
+    "Timeline-first operational dashboard with alert severity classification"
+  ],
+  "publicApiSurface": [
+    "POST /api/processes — Create shipment process",
+    "GET /api/processes/:id — Process detail read model",
+    "POST /api/processes/:id/refresh — Enqueue container sync",
+    "POST /api/refresh — Enqueue single container refresh",
+    "POST /api/tracking/snapshots/ingest — Agent snapshot ingestion",
+    "GET /api/agent/targets — Lease sync targets for agent",
+    "GET /api/alerts — Retrieve derived alerts",
+    "GET /api/search — Global shipment search"
+  ]
+}

@@ -1,0 +1,142 @@
+---
+title: "ONE carrier integration: multi-endpoint pipeline"
+description: "ONE Line uses three sequential REST endpoints consolidated into one raw snapshot. It is the canonical reference implementation for adding new carrier providers."
+---
+
+The ONE integration is the canonical reference implementation for new carriers. It was the most recent addition to the system and touched every integration layer: domain and sync registries, agent runtime, REST fetcher, multi-endpoint raw snapshot contract, schemas, normalizer, mapping table, temporal parsing, database migrations, process/container carrier consistency, and UI catalog. When adding a new carrier, compare against ONE to verify completeness.
+
+## Fetch pipeline
+
+ONE Line's tracking information is spread across three distinct endpoints, all under `https://ecomm.one-line.com`. The fetcher orchestrates these in sequence:
+
+<Steps>
+  <Step title="Search endpoint (POST)">
+    The fetcher posts the container number to `/api/v1/edh/containers/track-and-trace/search`. This returns a search result containing the `bookingNo` that is required for all subsequent calls.
+
+    The response is validated with `OneSearchResponseSchema`. The fetcher checks that:
+    - HTTP status is 2xx
+    - The carrier envelope has `status: 200` and `code: 1`
+    - The returned container number matches the requested number
+    - A `bookingNo` is present
+
+    If the search fails or the `bookingNo` cannot be extracted, the fetch returns early with a `parseError` and the partial raw snapshot. The voyage-list and cop-events calls are skipped and recorded as `Skipped because ONE bookingNo could not be resolved`.
+  </Step>
+
+  <Step title="Voyage-list and cop-events (parallel GET)">
+    Once the `bookingNo` is available, the fetcher calls both secondary endpoints in parallel:
+
+    - `/api/v1/edh/vessel/track-and-trace/voyage-list?booking_no=<bookingNo>` — returns leg-level vessel and port data
+    - `/api/v1/edh/containers/track-and-trace/cop-events?booking_no=<bookingNo>&container_no=<containerNo>` — returns the detailed event history
+
+    Both calls are wrapped in graceful failure handlers. A transport error on either endpoint is recorded in the snapshot's `endpointMeta` without aborting the overall fetch.
+  </Step>
+
+  <Step title="Consolidated raw snapshot">
+    All three payloads, plus fetch metadata, are consolidated into a single `OneRawSnapshot` that is stored verbatim:
+
+    ```json
+    {
+      "provider": "one",
+      "search": {},
+      "voyageList": {},
+      "copEvents": {},
+      "requestMeta": {
+        "containerNumber": "ONEY1234567",
+        "bookingNo": "123456789"
+      },
+      "endpointMeta": {
+        "search": { "ok": true, "statusCode": 200, "error": null, "receivedCount": 1 },
+        "voyageList": { "ok": true, "statusCode": 200, "error": null, "receivedCount": 3 },
+        "copEvents": { "ok": true, "statusCode": 200, "error": null, "receivedCount": 8 }
+      }
+    }
+    ```
+
+    The `endpointMeta` fields record the outcome of each endpoint call so normalization failures can be traced back to specific upstream errors.
+  </Step>
+</Steps>
+
+## Normalization strategy
+
+The normalizer (`one.normalizer.ts`) prefers cop-events data when available. If the cop-events response is valid and non-empty, all observations are built from cop-events. Otherwise the normalizer falls back to the `cargoEvents` array inside the search response.
+
+### matrixId registry
+
+ONE identifies events using a `matrixId` field — a stable identifier that does not change between syncs. The mapping table (`one.mapping.ts`) defines a registry of known `matrixId` values:
+
+| matrixId | Canonical type | `is_empty` |
+|----------|---------------|-----------|
+| `E012` | `GATE_OUT` | `true` |
+| `E040` | `GATE_IN` | `null` |
+| `E058` | `LOAD` | `null` |
+| `E061` | `DEPARTURE` | `null` |
+| `E066` | `ARRIVAL` | `null` |
+| `E067-01` | `DISCHARGE` | `null` |
+| `E070-01` | `LOAD` | `null` |
+| `E073-01` | `DEPARTURE` | `null` |
+| `E089` | `ARRIVAL` | `null` |
+| `E090` | `DISCHARGE` | `null` |
+| `E106` | `GATE_OUT` | `null` |
+| `E138` | `EMPTY_RETURN` | `true` |
+
+Unknown `matrixId` values produce an `OTHER` observation. The normalizer logs a warning with the unknown ID and event name to assist in extending the registry.
+
+The registry also stores `expectedEventNames` for each `matrixId`. If the `eventName` in the payload does not match the expected name, a warning is logged — but the canonical type from the registry is still used. This catches upstream changes in the ONE API without breaking normalization.
+
+### ACTUAL vs EXPECTED
+
+ONE provides an explicit `triggerType` field on each cop-event. The mapping is direct:
+
+```typescript
+export function mapOneTriggerType(triggerType: string | null | undefined): EventTimeType {
+  if (typeof triggerType !== 'string') return 'EXPECTED'
+  return triggerType.trim().toUpperCase() === 'ACTUAL' ? 'ACTUAL' : 'EXPECTED'
+}
+```
+
+## Temporal parsing
+
+ONE temporal parsing (`one.temporal.ts`) resolves event times using a priority chain:
+
+<Steps>
+  <Step title="Local port time (preferred)">
+    If the event has an `eventLocalPortDate` field, the serialized local datetime is stripped of its trailing `Z` suffix (which ONE adds but which is not a true UTC marker — it represents local port time) and combined with the location's timezone to produce a timezone-aware instant.
+
+    ```typescript
+    export function stripOneSerializedLocalZuluSuffix(value: string | null | undefined): string | null {
+      const trimmed = toTrimmedOrNull(value)
+      if (trimmed === null) return null
+      return trimmed.endsWith('Z') ? trimmed.slice(0, -1) : trimmed
+    }
+    ```
+  </Step>
+
+  <Step title="Absolute UTC timestamp (fallback)">
+    If timezone resolution fails or the local port date is absent, the `eventDate` field (a true UTC ISO timestamp) is used to produce an absolute `Instant`.
+  </Step>
+
+  <Step title="Date-only fallback">
+    If neither timestamp can be fully resolved, the first 10 characters of whichever date string is available are parsed as a `CalendarDate` (date-only temporal). This preserves what is known without inventing precision.
+  </Step>
+</Steps>
+
+## Vessel context resolution
+
+For maritime events (`LOAD`, `DEPARTURE`, `ARRIVAL`, `DISCHARGE`), the normalizer resolves vessel name and voyage from two sources:
+
+1. **Primary**: the `vessel` or `edhVessel` field on the cop-event itself. If present, the normalizer attempts to match this against a voyage-list leg by vessel code, vessel name, or voyage number.
+
+2. **Fallback**: if the event has no vessel field, the normalizer searches the voyage-list legs for one whose port-of-loading or port-of-discharge code matches the event location. A unique single match is used; ambiguous multi-leg matches are ignored.
+
+<Note>
+  ONE is the canonical reference implementation. When you add a new carrier and are unsure whether a step is complete, compare the new carrier's files against ONE's counterparts.
+</Note>
+
+<CardGroup cols={2}>
+  <Card title="Carrier overview" icon="list" href="/integrations/overview">
+    See all supported carriers and their fetch methods.
+  </Card>
+  <Card title="Provider guide" icon="plus" href="/integrations/provider-guide">
+    End-to-end checklist for adding a new carrier — ONE is the reference.
+  </Card>
+</CardGroup>

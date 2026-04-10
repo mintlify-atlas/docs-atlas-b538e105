@@ -1,0 +1,132 @@
+---
+title: "Alert categories, severity, and lifecycle"
+description: "How Container Tracker derives alerts from observations and conditions, covering alert categories, severity levels, and the fact vs monitoring distinction."
+---
+
+Alerts in Container Tracker are derived automatically from the observation history and current operational conditions. They are never manually created or manually resolved — they emerge from the same deterministic pipeline that produces timelines and statuses. When something exceptional happens (an ETA slips, a customs hold appears, carrier data conflicts), operators see exactly what changed and when.
+
+## Alert categories
+
+Each alert belongs to one of five operational categories:
+
+| Category | Covers |
+|----------|--------|
+| `eta` | ETA delays, ETA updates, expired predictions |
+| `movement` | Vessel changes, transshipment events, routing deviations |
+| `customs` | Customs holds, customs releases |
+| `status` | Unexpected or out-of-sequence status changes |
+| `data` | Data conflicts, parse failures, duplicate ACTUALs, missing data |
+
+## Severity levels
+
+Every alert has a severity that indicates how urgently it requires operator attention:
+
+- `info` — informational, no immediate action needed
+- `warning` — notable condition, worth reviewing
+- `danger` — critical exception requiring prompt attention
+- `success` — condition resolved (e.g. customs released)
+
+## Fact alerts vs monitoring alerts
+
+Container Tracker distinguishes two fundamentally different types of alerts. Understanding this distinction is important for interpreting alert timing correctly.
+
+### Fact alerts
+
+Fact alerts are derived from the **historical observation record**. They reflect what the data says happened, and they may be generated **retroactively** — for example, if a new snapshot reveals a customs hold that occurred in the past.
+
+Fact alerts carry `retroactive: true` when they are generated for events that preceded the current sync. This makes it explicit that the alert represents a historical finding, not a real-time detection.
+
+Examples of fact alerts:
+- A `CUSTOMS_HOLD` observation appears after ingesting a new snapshot
+- A `data` alert fires because two ACTUAL observations conflict in the same series
+- A parse failure in a carrier payload triggers a `data` alert
+
+### Monitoring alerts
+
+Monitoring alerts are derived from **time-sensitive conditions** evaluated against "now". They represent conditions that are true at the current moment, not historical findings.
+
+<Warning>
+  Monitoring alerts must never be retroactive. A monitoring alert that would be generated for a condition that no longer holds must not be emitted. Retroactive monitoring alerts would produce misleading operational signals.
+</Warning>
+
+Monitoring alerts expire when the condition they represent no longer holds.
+
+Examples of monitoring alerts:
+- An EXPECTED arrival date has passed without a corresponding ACTUAL (`eta` category)
+- An ETA has shifted significantly compared to the previous prediction (`eta` category)
+
+## Alert deduplication
+
+Like observations, alerts are deduplicated via a deterministic **fingerprint**. The same condition evaluated across multiple syncs produces one alert entry — not a growing list of duplicates. This ensures the alert feed remains clean and auditable without requiring any manual dismissal of repeated conditions.
+
+## Alert categories in detail
+
+<AccordionGroup>
+  <Accordion title="eta — ETA delays and prediction expiry">
+    ETA alerts fire when carrier-provided arrival predictions change or expire without a corresponding ACTUAL.
+
+    Common triggers:
+    - An EXPECTED arrival date passes without the vessel arriving (EXPIRED_EXPECTED condition becomes a monitoring alert)
+    - A new EXPECTED replaces a previous one with a meaningfully different date
+
+    ETA alerts are among the most operationally important — a delayed vessel directly affects downstream logistics planning.
+  </Accordion>
+
+  <Accordion title="movement — vessel changes and transshipment">
+    Movement alerts fire when the vessel or routing information changes in a way that affects the shipment plan.
+
+    Common triggers:
+    - Vessel name or voyage changes on an existing LOAD or DISCHARGE observation
+    - A transshipment leg is added or modified
+
+    These alerts help operators detect when a container has been rolled to a different vessel without explicit notification.
+  </Accordion>
+
+  <Accordion title="customs — holds and releases">
+    Customs alerts fire when the carrier reports a `CUSTOMS_HOLD` or `CUSTOMS_RELEASE` event for the container.
+
+    `CUSTOMS_HOLD` typically generates a `danger` severity alert. `CUSTOMS_RELEASE` generates a `success` severity alert to indicate the hold has been lifted.
+
+    Because customs events are facts derived from observations, these alerts may be retroactive if the hold was reported in a delayed snapshot.
+  </Accordion>
+
+  <Accordion title="status — unexpected status changes">
+    Status alerts fire when the derived container status changes in a way that was not expected from the prior timeline state.
+
+    Common triggers:
+    - Status regression (normally disallowed, flagged as a domain anomaly)
+    - A status change driven by observations that conflict with the established event sequence
+  </Accordion>
+
+  <Accordion title="data — conflicts, parse failures, and missing data">
+    Data alerts fire when the integrity or completeness of the carrier data is in question. These are among the most important alerts for operators who rely on data accuracy.
+
+    Common triggers:
+    - Multiple ACTUAL observations in the same series (conflicting facts — both are preserved, the conflict is surfaced)
+    - A carrier payload that could not be parsed (`parse_error` recorded on the snapshot)
+    - Missing expected data fields (e.g. vessel name absent on a LOAD event)
+
+    <Note>
+      Data conflicts are never silently resolved. When two ACTUALs disagree, both facts are kept and a `data` alert is emitted. The operator decides how to interpret the discrepancy.
+    </Note>
+  </Accordion>
+</AccordionGroup>
+
+## How alerts reach the UI
+
+Alert semantics — category, severity, fact vs monitoring classification, and the `retroactive` flag — are always determined by the backend. The UI receives a pre-classified alert list and renders it.
+
+<Warning>
+  The UI must not recalculate alert semantics. It may change visual treatment (styling, grouping, icons) but must not re-evaluate whether an alert should be `warning` vs `danger`, or re-classify an alert as retroactive.
+</Warning>
+
+In the shipment view, alerts are supporting operational metadata. They are displayed in sidebar panels without interrupting the primary chronological timeline flow.
+
+<CardGroup cols={2}>
+  <Card title="Understanding alerts" icon="bell" href="/guides/understanding-alerts">
+    Learn how to read, acknowledge, and act on alerts in the operator UI.
+  </Card>
+  <Card title="Tracking pipeline" icon="arrow-right-arrow-left" href="/concepts/tracking-pipeline">
+    See where alert detection fits in the full data pipeline.
+  </Card>
+</CardGroup>

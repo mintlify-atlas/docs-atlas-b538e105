@@ -1,0 +1,204 @@
+---
+title: "Refresh API: trigger container sync requests"
+description: "POST /api/refresh — enqueue a container sync request. Returns 202 immediately; the tracking agent processes the queue and updates the timeline asynchronously."
+---
+
+The Refresh API enqueues tracking sync requests for containers. When you call a refresh endpoint, Container Tracker creates one or more records in the `sync_requests` queue with status `PENDING`. The tracking agent picks up these records, fetches fresh carrier data, and transitions the sync request through `LEASED → DONE` (or `FAILED`). You can poll `GET /api/refresh/status` to track completion.
+
+<Info>
+  Refresh is fire-and-forget from the HTTP perspective. The `POST /api/refresh` and `POST /api/processes/:id/refresh` endpoints return `202 Accepted` immediately. Use the returned `syncRequestId` values and `GET /api/refresh/status` to monitor progress, or subscribe to realtime events for push-based updates.
+</Info>
+
+## Enqueue a single container refresh
+
+`POST /api/refresh`
+
+Enqueues a sync request for one container. Returns immediately with the sync request ID and queue status.
+
+### Request body
+
+<ParamField body="container" type="string" required>
+  ISO container number to refresh (e.g. `MSCU1234567`).
+</ParamField>
+
+<ParamField body="carrier" type="string" required>
+  Provider to use for this refresh. One of: `msc`, `maersk`, `cmacgm`, `pil`, `one`.
+</ParamField>
+
+### Response fields (202 Accepted)
+
+<ResponseField name="ok" type="boolean">
+  Always `true` on success.
+</ResponseField>
+
+<ResponseField name="container" type="string">
+  The container number that was enqueued.
+</ResponseField>
+
+<ResponseField name="syncRequestId" type="string">
+  UUID of the created (or reused) sync request. Use this to poll status.
+</ResponseField>
+
+<ResponseField name="queued" type="boolean">
+  Always `true` — the request was added to the queue.
+</ResponseField>
+
+<ResponseField name="deduped" type="boolean">
+  `true` if an existing open sync request for the same container and carrier was reused instead of creating a new one. See deduplication note below.
+</ResponseField>
+
+### Example request
+
+```bash
+curl -X POST https://your-instance.example.com/api/refresh \
+  -H "Authorization: Bearer <token>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "container": "MSCU1234567",
+    "carrier": "msc"
+  }'
+```
+
+### Example response
+
+```json
+{
+  "ok": true,
+  "container": "MSCU1234567",
+  "syncRequestId": "sr-0001-0001-0001-000000000001",
+  "queued": true,
+  "deduped": false
+}
+```
+
+---
+
+## Enqueue process refresh
+
+`POST /api/processes/:id/refresh`
+
+Enqueues a sync request for every container in the specified process. Returns the list of all created sync request IDs. See [Processes API — enqueue process refresh](/api/processes#enqueue-process-refresh) for the full response schema.
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  The process UUID.
+</ParamField>
+
+### Example request
+
+```bash
+curl -X POST https://your-instance.example.com/api/processes/a1b2c3d4-e5f6-7890-abcd-ef1234567890/refresh \
+  -H "Authorization: Bearer <token>"
+```
+
+---
+
+## Poll sync request status
+
+`GET /api/refresh/status`
+
+Returns the current status of one or more sync requests. Use this to poll for completion after enqueuing a refresh.
+
+### Query parameters
+
+<ParamField query="sync_request_id" type="string[]" required>
+  One or more sync request UUIDs. Repeat the parameter for multiple IDs (e.g. `?sync_request_id=uuid1&sync_request_id=uuid2`). Maximum 100 IDs per request.
+</ParamField>
+
+### Response fields
+
+<ResponseField name="ok" type="boolean">
+  Always `true` on success.
+</ResponseField>
+
+<ResponseField name="allTerminal" type="boolean">
+  `true` when every requested sync request has reached a terminal state (`DONE` or `FAILED`). Use this as a polling stop condition.
+</ResponseField>
+
+<ResponseField name="requests" type="array">
+  <Expandable title="requests[]">
+    <ResponseField name="syncRequestId" type="string">
+      UUID of the sync request.
+    </ResponseField>
+    <ResponseField name="status" type="string">
+      Current status: `PENDING`, `LEASED`, `DONE`, `FAILED`, or `NOT_FOUND`.
+    </ResponseField>
+    <ResponseField name="lastError" type="string | null">
+      Error message from the most recent failed attempt, if any.
+    </ResponseField>
+    <ResponseField name="updatedAt" type="string | null">
+      ISO 8601 timestamp when the status was last changed.
+    </ResponseField>
+    <ResponseField name="refValue" type="string | null">
+      The container number this sync request targets.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+### Example request
+
+```bash
+curl "https://your-instance.example.com/api/refresh/status?sync_request_id=sr-0001-0001-0001-000000000001" \
+  -H "Authorization: Bearer <token>"
+```
+
+### Example response
+
+```json
+{
+  "ok": true,
+  "allTerminal": true,
+  "requests": [
+    {
+      "syncRequestId": "sr-0001-0001-0001-000000000001",
+      "status": "DONE",
+      "lastError": null,
+      "updatedAt": "2024-06-01T12:05:00.000Z",
+      "refValue": "MSCU1234567"
+    }
+  ]
+}
+```
+
+---
+
+## Sync request lifecycle
+
+A sync request moves through the following states:
+
+| Status | Description |
+|---|---|
+| `PENDING` | The request is in the queue, waiting to be picked up by an agent. |
+| `LEASED` | An agent has locked the request and is actively fetching carrier data. |
+| `DONE` | The agent successfully fetched and ingested the carrier payload. Tracking data has been updated. |
+| `FAILED` | The agent encountered an error. The `lastError` field contains the reason. |
+| `NOT_FOUND` | The sync request ID does not exist (only returned by the status endpoint). |
+
+```mermaid
+flowchart LR
+    PENDING -->|agent leases| LEASED
+    LEASED -->|ingest success| DONE
+    LEASED -->|ingest error| FAILED
+```
+
+<Note>
+  If an agent holds a lease and fails to submit results before the lease expires, the sync request is automatically returned to `PENDING` by the recovery mechanism. This ensures no sync request is stuck indefinitely.
+</Note>
+
+## Deduplication
+
+When you enqueue a refresh for a container that already has an open (`PENDING` or `LEASED`) sync request for the same carrier, the API reuses the existing request instead of creating a duplicate. The response will include `"deduped": true` in this case.
+
+Deduplication prevents redundant agent work when multiple callers trigger a refresh for the same container in a short window.
+
+---
+
+<CardGroup cols={2}>
+  <Card title="Sync architecture" icon="sitemap" href="/architecture/sync-architecture">
+    Learn how the sync queue and agent lease mechanism work end to end.
+  </Card>
+  <Card title="Sync and refresh guide" icon="book" href="/guides/sync-and-refresh">
+    Practical guide for triggering and monitoring container syncs.
+  </Card>
+</CardGroup>

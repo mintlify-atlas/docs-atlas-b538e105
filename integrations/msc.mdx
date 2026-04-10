@@ -1,0 +1,111 @@
+---
+title: "MSC carrier integration and event normalization"
+description: "MSC fetches from one REST endpoint. Maps transshipment events to TERMINAL_MOVE, filters placeholder vessel names, and infers ACTUAL vs EXPECTED from dates."
+---
+
+The MSC integration fetches tracking data from `https://www.msc.com/api/feature/tools/TrackingInfo` via a POST request. The response is a compressed JSON payload containing bill-of-lading and container event data. The normalizer maps MSC event descriptions to canonical observation types and infers whether each event is ACTUAL or EXPECTED by comparing the event date against the payload's `CurrentDate` field.
+
+## Fetch mechanics
+
+The fetcher (`msc.fetcher.ts`) sends a POST request with a JSON body containing the container number and tracking mode. The response is returned as an `arraybuffer` and decoded by detecting the `content-encoding` header — the fetcher handles `gzip`, `deflate`, and `brotli` compression. If JSON parsing fails, the raw text is wrapped in `{ raw_text: ... }` to preserve the payload for audit.
+
+```typescript
+const body = {
+  trackingNumber: containerNumber,
+  trackingMode: '0',
+}
+```
+
+## ACTUAL vs EXPECTED inference
+
+MSC does not include an explicit ACTUAL/EXPECTED flag in its event records. The normalizer infers this by comparing each event's `Date` field (in `dd/MM/yyyy` format) against the `CurrentDate` from the payload:
+
+- If the event date is on or before `CurrentDate` → `ACTUAL`
+- If the event date is after `CurrentDate` → `EXPECTED`
+- If the event date is missing → `EXPECTED`
+- If `CurrentDate` is missing, the snapshot's `fetched_at` timestamp is used as the reference date
+
+Some events (Estimated Time of Arrival, Estimated Time of Departure, Full Intended Transshipment) are always forced to `EXPECTED` regardless of date comparison, because their semantic meaning is inherently predictive.
+
+## MSC-specific normalization rules
+
+These rules are non-negotiable invariants defined in `docs/TRACKING_INVARIANTS.md`:
+
+<Warning>
+  `Full Transshipment Positioned In` and `Full Transshipment Positioned Out` must normalize to `TERMINAL_MOVE` — never to `ARRIVAL`. A transshipment positioning event means the container moved within a port complex, not that it arrived at the final destination.
+</Warning>
+
+`TERMINAL_MOVE` is status-neutral. It appears in the timeline as an operational fact but does not advance the container lifecycle status on its own.
+
+Vessel name and voyage are extracted **only** from vessel-lifecycle events. For all other event types, the vessel fields are left null even if the MSC payload provides vessel data.
+
+| Vessel-lifecycle event types |
+|------------------------------|
+| `LOAD` |
+| `DISCHARGE` |
+| `ARRIVAL` |
+| `DEPARTURE` |
+
+Placeholder values that MSC sometimes emits as vessel names are silently rejected:
+
+| Rejected placeholder |
+|----------------------|
+| `LADEN` |
+| `EMPTY` |
+| `TBN` |
+
+## MSC event mapping table
+
+| MSC event label | Canonical type |
+|----------------|----------------|
+| Empty to Shipper | `GATE_OUT` |
+| Export Received at CY | `GATE_IN` |
+| Export Loaded on Vessel | `LOAD` |
+| Estimated Time of Arrival | `ARRIVAL` (always EXPECTED) |
+| Estimated Time of Departure | `DEPARTURE` (always EXPECTED) |
+| Full Intended Transshipment | `TRANSSHIPMENT_INTENDED` (always EXPECTED) |
+| Full Transshipment Loaded | `LOAD` |
+| Full Transshipment Discharged | `DISCHARGE` |
+| Full Transshipment Positioned In | `TERMINAL_MOVE` |
+| Full Transshipment Positioned Out | `TERMINAL_MOVE` |
+| Import Discharged from Vessel | `DISCHARGE` |
+| Import to Consignee | `DELIVERY` |
+| Delivered | `DELIVERY` |
+| Gate In | `GATE_IN` |
+| Gate Out | `GATE_OUT` |
+| Customs Hold | `CUSTOMS_HOLD` |
+| Customs Release | `CUSTOMS_RELEASE` |
+| Empty Return | `EMPTY_RETURN` |
+| Empty Received at CY | `EMPTY_RETURN` |
+| Container Returned Empty | `EMPTY_RETURN` |
+
+Event descriptions not present in the mapping table produce an `OTHER` observation. Unknown events are not discarded — they are preserved with type `OTHER` so the raw data remains auditable.
+
+## Transshipment sequence example
+
+A typical multi-port transshipment through MSC normalizes to this canonical sequence:
+
+```text
+LOAD            ← loaded at origin port
+DISCHARGE       ← unloaded at transshipment port
+TERMINAL_MOVE   ← positioned within transshipment port (status-neutral)
+TERMINAL_MOVE   ← repositioned again
+LOAD            ← loaded on second vessel
+```
+
+<Note>
+  The two `TERMINAL_MOVE` events in the middle are operational facts recorded in the timeline. Because they are status-neutral, the derived container status does not change between the `DISCHARGE` and the second `LOAD`.
+</Note>
+
+## PodEtaDate handling
+
+If the MSC payload contains a `PodEtaDate` field on the container record and its date is in the future, the normalizer synthesizes a supplementary `ARRIVAL` (`EXPECTED`) observation for the port of discharge. This observation is skipped if an explicit `Estimated Time of Arrival` event already exists for the same date and location — preventing duplicates.
+
+<CardGroup cols={2}>
+  <Card title="Carrier overview" icon="list" href="/integrations/overview">
+    See all supported carriers and their fetch methods.
+  </Card>
+  <Card title="Implement a normalizer" icon="code" href="/integrations/normalizer">
+    How to write normalizers, mapping tables, and temporal parsers.
+  </Card>
+</CardGroup>

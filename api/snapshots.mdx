@@ -1,0 +1,184 @@
+---
+title: "Snapshots API: ingest raw carrier payloads"
+description: "POST /api/tracking/snapshots/ingest — agent-only. Persists an immutable raw snapshot then runs normalize, diff, observe, and alert derivation in sequence."
+---
+
+The Snapshots ingest endpoint is the point where raw carrier data enters Container Tracker. It is called by the tracking agent after fetching data from a carrier API. You do not need to call this endpoint directly as an operator — it is documented here for integrators building or customizing tracking agents.
+
+When a snapshot is ingested, the system runs the full tracking pipeline synchronously:
+
+1. Persist the raw carrier payload as an immutable snapshot record.
+2. Normalize the payload into structured observations.
+3. Diff new observations against existing ones.
+4. Update the timeline read model.
+5. Derive status from the updated timeline.
+6. Evaluate alert rules and generate or resolve alerts.
+
+The response is returned only after the full pipeline completes.
+
+<Warning>
+  Snapshots are immutable. Once stored, a snapshot record is never modified or deleted. The raw payload is always preserved exactly as submitted, even if parsing fails.
+</Warning>
+
+## Ingest snapshot
+
+`POST /api/tracking/snapshots/ingest`
+
+Submits a raw carrier payload for a container. The agent must hold a valid lease for the associated sync request when calling this endpoint.
+
+### Authentication
+
+This endpoint requires a **Bearer token** issued to the tracking agent. The token is validated against the agent registry. The `tenant_id` in the request body must match the tenant encoded in the token.
+
+```
+Authorization: Bearer <agent-token>
+```
+
+<Warning>
+  This endpoint is for the tracking agent only. It is not intended for direct use by operators or API consumers. Calling it without a valid agent token and an active lease will result in a `401 Unauthorized` or `409 Conflict` response.
+</Warning>
+
+### Request body
+
+<ParamField body="tenant_id" type="string" required>
+  UUID of the tenant. Must match the tenant associated with the agent token.
+</ParamField>
+
+<ParamField body="provider" type="string" required>
+  Carrier provider that produced this payload. One of: `maersk`, `msc`, `cmacgm`, `pil`, `one`.
+</ParamField>
+
+<ParamField body="ref" type="object" required>
+  <Expandable title="ref">
+    <ParamField body="type" type="string" required>
+      Always `container`.
+    </ParamField>
+    <ParamField body="value" type="string" required>
+      Container number (e.g. `MSCU1234567`). Must be non-empty.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="observed_at" type="string" required>
+  ISO 8601 timestamp with timezone offset indicating when the carrier data was fetched (e.g. `2024-06-01T12:00:00+00:00`).
+</ParamField>
+
+<ParamField body="raw" type="unknown" required>
+  Raw carrier payload. The exact shape is provider-specific and is stored verbatim. The tracking normalizer interprets this field.
+</ParamField>
+
+<ParamField body="parse_error" type="string | null">
+  If the agent encountered a parse error when processing the carrier response, include the error message here. The snapshot is still stored and a `data` category alert is raised. Set to `null` or omit when parsing succeeded.
+</ParamField>
+
+<ParamField body="meta" type="object">
+  Optional key-value metadata for observability. Recognized keys include `job_duration_ms` (number) for agent timing telemetry. Unknown keys are stored but ignored.
+</ParamField>
+
+<ParamField body="sync_request_id" type="string" required>
+  UUID of the sync request this snapshot fulfills. Must correspond to an active lease held by the calling agent.
+</ParamField>
+
+### Response fields (202 Accepted)
+
+<ResponseField name="ok" type="boolean">
+  Always `true` on success.
+</ResponseField>
+
+<ResponseField name="snapshot_id" type="string">
+  UUID of the persisted snapshot record.
+</ResponseField>
+
+<ResponseField name="new_observations_count" type="number">
+  Number of new observations created from this snapshot after diffing.
+</ResponseField>
+
+<ResponseField name="new_alerts_count" type="number">
+  Number of new alerts raised as a result of this snapshot's tracking pipeline run.
+</ResponseField>
+
+### Error responses
+
+| Status | Body | Meaning |
+|---|---|---|
+| `401` | `{"error":"Unauthorized"}` | Missing or invalid agent token. |
+| `403` | `{"error":"Forbidden"}` | Token tenant does not match `tenant_id` in the body. |
+| `409` | `{"error":"lease_conflict"}` | The sync request is no longer leased by this agent (expired or taken by another agent). |
+| `422` | `{"error":"<message>"}` | Container could not be resolved (not found or ambiguous match). The sync request is marked `FAILED`. |
+
+### Example request
+
+```bash
+curl -X POST https://your-instance.example.com/api/tracking/snapshots/ingest \
+  -H "Authorization: Bearer <agent-token>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "tenant_id": "t1a2b3c4-0000-0000-0000-000000000001",
+    "provider": "msc",
+    "ref": {
+      "type": "container",
+      "value": "MSCU1234567"
+    },
+    "observed_at": "2024-06-01T12:00:00+00:00",
+    "raw": {
+      "containers": [
+        {
+          "containerNumber": "MSCU1234567",
+          "status": "Gate out empty",
+          "eta": "2024-07-10"
+        }
+      ]
+    },
+    "parse_error": null,
+    "meta": { "job_duration_ms": 1240 },
+    "sync_request_id": "sr-0001-0001-0001-000000000001"
+  }'
+```
+
+### Example response
+
+```json
+{
+  "ok": true,
+  "snapshot_id": "snap-0001-0001-0001-000000000001",
+  "new_observations_count": 3,
+  "new_alerts_count": 0
+}
+```
+
+---
+
+## Snapshot data model
+
+A snapshot record stores the following information after ingestion:
+
+| Field | Description |
+|---|---|
+| `id` | UUID generated on ingest |
+| `container_id` | UUID of the container resolved from `ref.value` and `provider` |
+| `provider` | Carrier that produced the payload |
+| `fetched_at` | Value of `observed_at` from the request |
+| `parse_error` | Parse error string, or `null` |
+
+The `raw` payload is stored separately and is never modified after ingestion. You can retrieve snapshot metadata (without the raw payload) via `GET /api/tracking/containers/:containerId/snapshots`.
+
+## Parse errors
+
+If the agent cannot parse a carrier response, it should still submit the snapshot with `parse_error` set to the error message. Container Tracker will:
+
+- Store the raw payload verbatim for audit and replay purposes.
+- Raise a `data` category alert to signal that tracking data may be incomplete.
+- Mark the sync request as `FAILED`.
+
+This ensures that parsing failures are never silently discarded.
+
+---
+
+<CardGroup cols={2}>
+  <Card title="Agent Targets API" icon="robot" href="/api/agent-targets">
+    How agents lease sync work before calling this endpoint.
+  </Card>
+  <Card title="Tracking pipeline" icon="arrow-right-arrow-left" href="/concepts/tracking-pipeline">
+    Learn what happens inside the pipeline triggered by snapshot ingest.
+  </Card>
+</CardGroup>

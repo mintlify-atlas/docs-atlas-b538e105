@@ -1,0 +1,168 @@
+---
+title: "Implement a carrier event normalizer"
+description: "Write a carrier normalizer, mapping table, and temporal parser that produce canonical ObservationDraft objects and preserve provider labels as audit metadata."
+---
+
+A normalizer is the translation layer between a carrier's raw event vocabulary and the canonical domain model. It takes a `Snapshot` and returns `ObservationDraft[]` — one draft per raw carrier event. Every draft must use only canonical event types. Provider-specific labels are kept as metadata but must never become domain-semantic inputs.
+
+## What a normalizer does
+
+- Maps carrier-specific event labels or IDs to canonical `ObservationType` values (`GATE_IN`, `LOAD`, `TERMINAL_MOVE`, etc.)
+- Parses carrier-specific date and time formats into structured temporal values
+- Extracts vessel name and voyage only for vessel-lifecycle events (`LOAD`, `DISCHARGE`, `ARRIVAL`, `DEPARTURE`)
+- Determines `event_time_type` (`ACTUAL` or `EXPECTED`) using whatever signal the carrier provides
+- Emits exactly one `ObservationDraft` per raw event — preserving the original event as `raw_event`
+
+## File structure
+
+Each carrier's normalization code is split into three files:
+
+| File | Responsibility |
+|------|---------------|
+| `<provider>.normalizer.ts` | Main logic: iterates raw events, calls mapping and temporal helpers, assembles `ObservationDraft` objects |
+| `<provider>.mapping.ts` | Event type mapping table; maps provider labels, codes, or IDs to canonical `ObservationType` |
+| `<provider>.temporal.ts` | Date/time parsing specific to this provider's formats |
+
+This separation keeps each concern independently testable and prevents temporal parsing quirks from being scattered across the normalizer file.
+
+## Key rules
+
+**Emit only canonical `ObservationDraft` objects.** The normalizer's return type is `ObservationDraft[]`. Never return provider-specific types or shapes.
+
+**Preserve original labels for audit.** Set `carrier_label` to the original provider event text. This field is available in the UI for debugging and in the observation record for audit. Do not transform or discard it.
+
+**Degrade unknown events safely.** If a carrier emits an event description or ID that is not in the mapping table, emit an `OTHER` observation rather than crashing or skipping. Unknown events contain potentially useful raw data.
+
+**Do not invent canonical types.** If a carrier event does not map cleanly to an existing canonical type, use `OTHER`. Adding new canonical types requires a domain decision — it is not a normalizer decision.
+
+**Centralize all provider-specific parsing here.** Do not spread carrier-specific date parsing or event label translation across unrelated files. All provider quirks belong inside the normalizer, mapping, and temporal files for that carrier.
+
+## The ObservationDraft contract
+
+Every draft must populate these fields:
+
+```typescript
+type ObservationDraft = {
+  container_number: string
+  type: ObservationType              // canonical type from mapping
+  event_time: TemporalValue | null   // structured time value
+  event_time_type: EventTimeType     // 'ACTUAL' | 'EXPECTED'
+  location_code: string | null       // UN/LOCODE when available
+  location_display: string | null    // human-readable location name
+  vessel_name: string | null         // only for vessel-lifecycle events
+  voyage: string | null              // only for vessel-lifecycle events
+  is_empty: boolean | null           // empty/laden state when known
+  confidence: Confidence             // 'high' | 'medium' | 'low'
+  provider: string                   // the carrier code
+  snapshot_id: string                // links back to the source snapshot
+  carrier_label: string | null       // original provider event text for audit
+  raw_event_time: string | null      // original timestamp text for audit
+  event_time_source: string | null   // how the time was resolved
+  raw_event: unknown                 // the original raw event record
+}
+```
+
+## Mapping table pattern
+
+The ONE mapping uses `matrixId` as the stable key — a numeric-style string that ONE provides on every event and that does not change across snapshots:
+
+```typescript
+// from one.mapping.ts
+const ONE_MATRIX_REGISTRY: Readonly<Record<string, OneMatrixRegistryEntry>> = {
+  E012: {
+    type: 'GATE_OUT',
+    isEmpty: true,
+    expectedEventNames: ['Empty Container Release to Shipper'],
+  },
+  E058: {
+    type: 'LOAD',
+    isEmpty: null,
+    expectedEventNames: ['Loaded on Vessel at Port of Loading'],
+  },
+  E089: {
+    type: 'ARRIVAL',
+    isEmpty: null,
+    expectedEventNames: ['Vessel Arrival at Port of Discharge'],
+  },
+  // ...
+}
+```
+
+Each entry includes `expectedEventNames` to validate the event name against the known mapping. A mismatch is logged as a warning but does not change the canonical type — the `matrixId` is authoritative. This provides an early signal if ONE changes its event vocabulary.
+
+For carriers that do not provide stable IDs, use the event label text as the key with normalized lookup (lowercase, trimmed, collapsed whitespace). The `toLookupMapKey()` utility handles this normalization consistently.
+
+## Temporal parsing pattern
+
+The ONE temporal parser demonstrates the priority chain used for carriers with multiple date fields:
+
+```typescript
+// from one.temporal.ts
+export function resolveOneEventTemporal(args: {
+  readonly eventLocalPortDate: string | null | undefined
+  readonly eventDate: string | null | undefined
+  readonly locationCode: string | null
+  readonly locationDisplay: string | null
+}): OneTemporalResolution {
+  // 1. Local port time (most precise — but requires timezone lookup)
+  const serializedLocalDateTime = stripOneSerializedLocalZuluSuffix(args.eventLocalPortDate)
+  const localTemporal = tryBuildLocalTemporal({ serializedLocalDateTime, ... })
+  if (localTemporal !== null) return localTemporal
+
+  // 2. Absolute UTC timestamp
+  const absoluteTemporal = buildAbsoluteTrackingTemporal({ instant: parseInstantFromIso(args.eventDate) })
+  if (absoluteTemporal.event_time !== null) return absoluteTemporal
+
+  // 3. Date-only fallback — preserves what is known without inventing precision
+  return buildDateOnlyTrackingTemporal({ date: fallbackDate, ... })
+}
+```
+
+ONE strips the trailing `Z` from `eventLocalPortDate` before parsing because ONE serializes local port time with a spurious `Z` suffix that does not mean UTC. This is a provider-specific quirk that belongs in the temporal file, not in the normalizer.
+
+## Metadata propagation chain
+
+When you add a metadata field to the normalizer (for example a new carrier-specific label or identifier), propagate it through the full chain:
+
+```text
+normalizer → ObservationDraft → diffObservations → persistence mappers
+           → TrackingObservationProjection → tracking timeline read model → UI
+```
+
+Metadata fields must not become inputs to semantic derivation (status, series classification, alert detection) unless a canonical domain rule explicitly requires it. Their purpose is audit and UI context.
+
+## Confidence scoring
+
+Each draft carries a `confidence` value (`high`, `medium`, `low`) that reflects how reliable the observation is:
+
+| Condition | Confidence |
+|-----------|-----------|
+| No event time | `low` |
+| EXPECTED event time type | `medium` |
+| ACTUAL with no location | `medium` |
+| ACTUAL with location | `high` |
+| `OTHER` event type | `medium` (regardless of other fields) |
+
+Confidence is used downstream by the alert system and timeline display to signal uncertainty to operators.
+
+## Registration
+
+After writing the normalizer, register it in:
+
+```text
+src/modules/tracking/features/observation/application/orchestration/normalizeSnapshot.ts
+```
+
+This is the switch/dispatch function that receives a snapshot and calls the correct provider normalizer. If this step is skipped, snapshots will be stored successfully but observations will never be derived.
+
+<CardGroup cols={2}>
+  <Card title="Provider guide" icon="plus" href="/integrations/provider-guide">
+    Full end-to-end checklist — the normalizer is step 4.
+  </Card>
+  <Card title="Wire the agent runtime" icon="plug" href="/integrations/agent-runtime">
+    Register the provider in HTTP schemas and the sync queue after the normalizer is complete.
+  </Card>
+  <Card title="ONE integration" icon="globe" href="/integrations/one">
+    Read the ONE normalizer, mapping table, and temporal parser as reference examples.
+  </Card>
+</CardGroup>

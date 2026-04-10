@@ -1,80 +1,105 @@
 ---
-title: "Quickstart"
-description: "Start building awesome documentation in minutes"
+title: "Get started with Container Tracker"
+description: "Create a shipment process, trigger a carrier sync, read the event timeline, and respond to your first operational alert in under ten minutes."
 ---
 
-## Get started in three steps
-
-Get your documentation site running locally and make your first customization.
-
-### Step 1: Set up your local environment
-
-<AccordionGroup>
-  <Accordion icon="copy" title="Clone your docs locally">
-    During the onboarding process, you created a GitHub repository with your docs content if you didn't already have one. You can find a link to this repository in your [dashboard](https://dashboard.mintlify.com).
-    
-    To clone the repository locally so that you can make and preview changes to your docs, follow the [Cloning a repository](https://docs.github.com/en/repositories/creating-and-managing-repositories/cloning-a-repository) guide in the GitHub docs.
-  </Accordion>
-  <Accordion icon="rectangle-terminal" title="Start the preview server">
-    1. Install the Mintlify CLI: `npm i -g mint`
-    2. Navigate to your docs directory and run: `mint dev`
-    3. Open `http://localhost:3000` to see your docs live!
-    
-    <Tip>Your preview updates automatically as you edit files.</Tip>
-  </Accordion>
-</AccordionGroup>
-
-### Step 2: Deploy your changes
-
-<AccordionGroup>
-  <Accordion icon="github" title="Install our GitHub app">
-    Install the Mintlify GitHub app from your [dashboard](https://dashboard.mintlify.com/settings/organization/github-app).
-    
-    Our GitHub app automatically deploys your changes to your docs site, so you don't need to manage deployments yourself.
-</Accordion>
-<Accordion icon="palette" title="Update your site name and colors">
-    For a first change, let's update the name and colors of your docs site.
-
-    1. Open `docs.json` in your editor.
-    2. Change the `"name"` field to your project name.
-    3. Update the `"colors"` to match your brand.
-    4. Save and see your changes instantly at `http://localhost:3000`.
-
-    <Tip>Try changing the primary color to see an immediate difference!</Tip>
-  </Accordion>
-</AccordionGroup>
-
-### Step 3: Go live
-
-<Accordion icon="rocket" title="Publish your docs">
-  1. Commit and push your changes.
-  2. Your docs will update and be live in moments!
-</Accordion>
-
-## Next steps
-
-Now that you have your docs running, explore these key features:
-
-<CardGroup cols={2}>
-
-<Card title="Write Content" icon="pen-to-square" href="/essentials/markdown">
-  Learn MDX syntax and start writing your documentation.
-</Card>
-
-<Card title="Customize style" icon="palette" href="/essentials/settings">
-  Make your docs match your brand perfectly.
-</Card>
-
-<Card title="Add code examples" icon="square-code" href="/essentials/code">
-  Include syntax-highlighted code blocks.
-</Card>
-
-<Card title="API documentation" icon="code" href="/api-reference/introduction">
-  Auto-generate API docs from OpenAPI specs.
-</Card>
-
-</CardGroup>
+This guide walks you through the core operational workflow in Container Tracker. By the end, you will have created a shipment process, synced carrier data, read an event timeline with ACTUAL and EXPECTED events, and understood how alerts surface operational exceptions.
 
 <Note>
-  **Need help?** See our [full documentation](https://mintlify.com/docs) or join our [community](https://mintlify.com/community).
+  Container Tracker is a SaaS platform — there is nothing to install for the standard workflow. If you need to run the platform locally or self-host it, see the [installation guide](/installation).
 </Note>
+
+## Track your first container
+
+<Steps>
+  <Step title="Access the dashboard">
+    Open Container Tracker and navigate to the **Processes** view. This is the main operational panel where all tracked shipments are listed.
+
+    Each row shows a shipment process with its reference, carrier, container count, and derived status. Statuses like `IN_TRANSIT`, `DISCHARGED`, and `DELIVERED` are computed automatically — you never set them manually.
+  </Step>
+
+  <Step title="Create a shipment process">
+    Click **New Process** and fill in the shipment details:
+
+    - **Reference** — your internal shipment or booking reference (e.g. `BKG-2024-00123`).
+    - **Carrier** — select the carrier from the list (Maersk, MSC, CMA CGM, ONE, or PIL).
+    - **Origin / Destination** — port or location identifiers for the shipment.
+    - **Containers** — add one or more container numbers (e.g. `MSKU1234567`).
+
+    Once saved, Container Tracker creates a tracking record for each container and registers it for async sync.
+
+    <Tip>
+      You can add multiple containers to a single process. Each container gets its own independent timeline, status, and alerts — but they are grouped under the same shipment reference for operational review.
+    </Tip>
+  </Step>
+
+  <Step title="Trigger a sync">
+    Open the process detail view and click **Sync** (or wait for the scheduled agent to pick it up automatically).
+
+    The sync agent fetches the latest raw payload from the carrier API, posts it back to the server, and the pipeline ingests it as a new immutable snapshot. Normalization and derivation run automatically after ingestion.
+
+    <Note>
+      Sync runs asynchronously. The UI updates in real time via Supabase Postgres realtime as the agent processes the request — you do not need to refresh the page manually.
+    </Note>
+
+    The timeline and status on the detail view will update as observations are derived from the new snapshot.
+  </Step>
+
+  <Step title="Read the timeline">
+    The shipment detail view is organized around the event **timeline** — a chronological list of logistics milestones for the selected container.
+
+    Each timeline entry shows:
+
+    - **Event type** — the canonical milestone (e.g. `GATE_IN`, `LOAD`, `DEPARTURE`, `ARRIVAL`, `DISCHARGE`, `DELIVERY`).
+    - **Time type** — whether the event is **ACTUAL** (confirmed by the carrier) or **EXPECTED** (a carrier prediction).
+    - **Timestamp** — when the event occurred or is expected to occur.
+    - **Location** — port or facility where the event took place or is expected.
+
+    The timeline is grouped by operational phase: pre-carriage, vessel voyage, transshipment legs, and final delivery. This grouping reflects real logistics structure and is provided by the backend — the UI preserves it without reinterpreting it.
+
+    **ACTUAL vs EXPECTED explained:**
+
+    - An **ACTUAL** event means the carrier has confirmed that milestone happened.
+    - An **EXPECTED** event means the carrier has provided a predicted time for a future milestone.
+    - When an ACTUAL event arrives for a milestone that had an EXPECTED event, both are preserved. The ACTUAL becomes the primary timeline entry; the EXPECTED is retained as historical fact.
+    - If the carrier reports conflicting ACTUAL events for the same milestone, the timeline surfaces the conflict rather than hiding it.
+
+    <Tip>
+      Use the container selector at the top of the detail view to switch between containers in the same shipment process without leaving the page.
+    </Tip>
+  </Step>
+
+  <Step title="Respond to alerts">
+    Alerts appear in the **Alerts** panel in the sidebar of the process detail view. They fire automatically when the system detects an operational exception.
+
+    Common alert categories:
+
+    - **ETA alerts** — expected arrival time changed significantly or is now in the past without a confirmed ACTUAL arrival.
+    - **Movement alerts** — unexpected vessel changes, route deviations, or gaps in the movement sequence.
+    - **Customs alerts** — a `CUSTOMS_HOLD` event appeared in the timeline without a subsequent `CUSTOMS_RELEASE`.
+    - **Data alerts** — the carrier payload could not be fully normalized, or conflicting ACTUAL events were detected for the same milestone.
+
+    Each alert shows the affected container, the event or condition that triggered it, and the timestamp. Alerts do not auto-dismiss — they remain visible until the underlying condition resolves in a future sync.
+
+    <Note>
+      Alerts are derived from facts in the pipeline. They are never manually created or dismissed. When the condition clears (for example, a `CUSTOMS_RELEASE` event arrives), the alert resolves automatically in the next derivation cycle.
+    </Note>
+  </Step>
+</Steps>
+
+## What to explore next
+
+<CardGroup cols={2}>
+  <Card title="Managing shipments" icon="list" href="/guides/managing-shipments">
+    Learn how to create, update, and organize shipment processes and containers.
+  </Card>
+  <Card title="Reading the timeline" icon="list-timeline" href="/guides/reading-timeline">
+    Understand timeline grouping, ACTUAL vs EXPECTED display, and how to interpret expired predictions.
+  </Card>
+  <Card title="Understanding alerts" icon="bell" href="/guides/understanding-alerts">
+    Deep-dive into each alert category, what triggers each one, and how to act on them.
+  </Card>
+  <Card title="Sync and refresh" icon="arrows-rotate" href="/guides/sync-and-refresh">
+    Learn how the agent-based sync pipeline works and how to trigger manual refreshes.
+  </Card>
+</CardGroup>

@@ -1,0 +1,647 @@
+---
+title: "Processes API: manage shipment processes"
+description: "CRUD for shipment processes plus refresh and sync endpoints. GET /api/processes/:id returns containers, timeline, alerts, and sync metadata in one call."
+---
+
+The Processes API is the primary resource for managing shipment processes in Container Tracker. A process is a logical grouping that associates one or more containers with a reference number, carrier, origin, and destination. Reading a single process returns the full tracking detail including container timelines, operational projections, active alerts, and sync metadata.
+
+## List processes
+
+`GET /api/processes`
+
+Returns all processes with their containers and operational summary. Each item in the array includes derived status, ETA coverage, and alert counts aggregated across all containers in the process.
+
+### Response fields
+
+<ResponseField name="[].id" type="string">
+  Unique identifier for the process (UUID).
+</ResponseField>
+
+<ResponseField name="[].reference" type="string | null">
+  Your internal reference number or booking code for this shipment.
+</ResponseField>
+
+<ResponseField name="[].carrier" type="string | null">
+  Carrier name (e.g. `maersk`, `msc`, `cmacgm`, `pil`, `one`).
+</ResponseField>
+
+<ResponseField name="[].origin" type="object | null">
+  <Expandable title="origin">
+    <ResponseField name="display_name" type="string | null">
+      Human-readable origin location name.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="[].destination" type="object | null">
+  <Expandable title="destination">
+    <ResponseField name="display_name" type="string | null">
+      Human-readable destination location name.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="[].bill_of_lading" type="string | null">
+  Bill of lading number.
+</ResponseField>
+
+<ResponseField name="[].booking_number" type="string | null">
+  Booking number.
+</ResponseField>
+
+<ResponseField name="[].importer_name" type="string | null">
+  Name of the importer.
+</ResponseField>
+
+<ResponseField name="[].exporter_name" type="string | null">
+  Name of the exporter.
+</ResponseField>
+
+<ResponseField name="[].containers" type="array">
+  <Expandable title="containers[]">
+    <ResponseField name="id" type="string">
+      Container record UUID.
+    </ResponseField>
+    <ResponseField name="container_number" type="string">
+      ISO container number (e.g. `MSCU1234567`).
+    </ResponseField>
+    <ResponseField name="carrier_code" type="string | null">
+      Carrier code assigned to this container.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="[].process_status" type="string">
+  Derived process status aggregated from the tracking pipeline (e.g. `IN_TRANSIT`, `DELIVERED`).
+</ResponseField>
+
+<ResponseField name="[].alerts_count" type="number">
+  Total number of active alerts across all containers in this process.
+</ResponseField>
+
+<ResponseField name="[].highest_alert_severity" type="string | null">
+  Highest alert severity across containers: `info`, `warning`, or `danger`.
+</ResponseField>
+
+<ResponseField name="[].last_sync_status" type="string">
+  Derived sync status from the most recent sync cycle: `DONE`, `FAILED`, `RUNNING`, or `UNKNOWN`.
+</ResponseField>
+
+<ResponseField name="[].last_sync_at" type="string | null">
+  ISO 8601 timestamp of the most recent sync activity.
+</ResponseField>
+
+<ResponseField name="[].created_at" type="string">
+  ISO 8601 timestamp when the process was created.
+</ResponseField>
+
+<ResponseField name="[].updated_at" type="string">
+  ISO 8601 timestamp when the process was last updated.
+</ResponseField>
+
+### Example request
+
+```bash
+curl https://your-instance.example.com/api/processes \
+  -H "Authorization: Bearer <token>"
+```
+
+### Example response
+
+```json
+[
+  {
+    "id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+    "reference": "REF-2024-001",
+    "carrier": "maersk",
+    "origin": { "display_name": "Shanghai, CN" },
+    "destination": { "display_name": "Santos, BR" },
+    "bill_of_lading": "MAEU123456789",
+    "booking_number": null,
+    "importer_name": "Acme Imports Ltd.",
+    "exporter_name": null,
+    "containers": [
+      {
+        "id": "c1d2e3f4-0001-0001-0001-000000000001",
+        "container_number": "MAEU1234567",
+        "carrier_code": "maersk"
+      }
+    ],
+    "process_status": "IN_TRANSIT",
+    "alerts_count": 1,
+    "highest_alert_severity": "warning",
+    "last_sync_status": "DONE",
+    "last_sync_at": "2024-06-01T12:00:00.000Z",
+    "created_at": "2024-05-15T08:00:00.000Z",
+    "updated_at": "2024-06-01T12:00:00.000Z",
+    "source": "api",
+    "tracking_validation": {
+      "has_issues": false,
+      "highest_severity": null,
+      "affected_container_count": 0,
+      "top_issue": null
+    }
+  }
+]
+```
+
+---
+
+## Get process detail
+
+`GET /api/processes/:id`
+
+Returns full tracking detail for a single process, including per-container timelines, operational projections, active alerts, and container sync metadata.
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  The process UUID.
+</ParamField>
+
+### Response fields
+
+All fields from the list response are included, plus:
+
+<ResponseField name="tracking_freshness_token" type="string">
+  Opaque token representing the tracking state version. Use this for optimistic polling — compare tokens to detect when tracking data has changed.
+</ResponseField>
+
+<ResponseField name="containers" type="array">
+  <Expandable title="containers[]">
+    <ResponseField name="id" type="string">
+      Container record UUID.
+    </ResponseField>
+    <ResponseField name="container_number" type="string">
+      ISO container number.
+    </ResponseField>
+    <ResponseField name="carrier_code" type="string | null">
+      Carrier code for this container.
+    </ResponseField>
+    <ResponseField name="status" type="string">
+      Derived container status (e.g. `IN_TRANSIT`, `DISCHARGED`, `DELIVERED`).
+    </ResponseField>
+    <ResponseField name="timeline" type="array">
+      Timeline items derived from tracking observations. Each item includes `type`, `event_time`, `event_time_type` (`ACTUAL` or `EXPECTED`), `derived_state`, `location`, `vessel_name`, and `voyage`.
+    </ResponseField>
+    <ResponseField name="operational" type="object">
+      Container-level operational projection: current ETA, current location context, next expected location, and transshipment summary.
+    </ResponseField>
+    <ResponseField name="tracking_validation" type="object">
+      Container-scoped validation signal. Includes `has_issues`, `highest_severity`, `finding_count`, and `active_issues`.
+    </ResponseField>
+    <ResponseField name="tracking_containment" type="object | null">
+      Non-null when the container has been flagged for containment (e.g. reused after completion). Includes `active`, `reason_code`, `activated_at`, and `external_tracking_url`.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="alerts" type="array">
+  Active tracking alerts for this process across all containers. Each alert includes `id`, `container_number`, `category`, `type`, `severity`, `detected_at`, `triggered_at`, `retroactive`, and `acked_at`.
+</ResponseField>
+
+<ResponseField name="alert_incidents" type="object">
+  Compact incident-oriented projection with summary counts and active incidents grouped by category and type.
+</ResponseField>
+
+<ResponseField name="process_operational" type="object">
+  Process-level operational projection: derived status, ETA max, ETA coverage, and lifecycle bucket.
+</ResponseField>
+
+<ResponseField name="containersSync" type="array">
+  <Expandable title="containersSync[]">
+    <ResponseField name="containerNumber" type="string">
+      Container number this sync entry refers to.
+    </ResponseField>
+    <ResponseField name="carrier" type="string | null">
+      Carrier for this sync entry.
+    </ResponseField>
+    <ResponseField name="lastSuccessAt" type="string | null">
+      ISO 8601 timestamp of the last successful sync.
+    </ResponseField>
+    <ResponseField name="lastAttemptAt" type="string | null">
+      ISO 8601 timestamp of the last sync attempt.
+    </ResponseField>
+    <ResponseField name="isSyncing" type="boolean">
+      Whether a sync is currently in progress.
+    </ResponseField>
+    <ResponseField name="lastErrorCode" type="string | null">
+      Error code from the most recent failed sync, if any.
+    </ResponseField>
+    <ResponseField name="lastErrorAt" type="string | null">
+      ISO 8601 timestamp of the most recent sync error.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+### Example request
+
+```bash
+curl https://your-instance.example.com/api/processes/a1b2c3d4-e5f6-7890-abcd-ef1234567890 \
+  -H "Authorization: Bearer <token>"
+```
+
+### Example response (abbreviated)
+
+```json
+{
+  "id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+  "reference": "REF-2024-001",
+  "carrier": "maersk",
+  "tracking_freshness_token": "token-v1-abc123",
+  "containers": [
+    {
+      "id": "c1d2e3f4-0001-0001-0001-000000000001",
+      "container_number": "MAEU1234567",
+      "carrier_code": "maersk",
+      "status": "IN_TRANSIT",
+      "timeline": [
+        {
+          "id": "tl-001",
+          "type": "LOADED_ON_VESSEL",
+          "event_time": { "value": "2024-05-20T10:00:00.000Z", "precision": "datetime" },
+          "event_time_type": "ACTUAL",
+          "derived_state": "ACTUAL",
+          "location": "Shanghai, CN",
+          "vessel_name": "MAERSK SENTOSA",
+          "voyage": "123E"
+        }
+      ],
+      "tracking_validation": {
+        "has_issues": false,
+        "highest_severity": null,
+        "finding_count": 0,
+        "active_issues": []
+      },
+      "tracking_containment": null
+    }
+  ],
+  "alerts": [],
+  "containersSync": [
+    {
+      "containerNumber": "MAEU1234567",
+      "carrier": "maersk",
+      "lastSuccessAt": "2024-06-01T12:00:00.000Z",
+      "lastAttemptAt": "2024-06-01T12:00:00.000Z",
+      "isSyncing": false,
+      "lastErrorCode": null,
+      "lastErrorAt": null
+    }
+  ]
+}
+```
+
+---
+
+## Create process
+
+`POST /api/processes`
+
+Creates a new shipment process with one or more containers. Returns the created process and any warnings (e.g. duplicate container numbers).
+
+### Request body
+
+<ParamField body="reference" type="string">
+  Your internal reference number or booking code.
+</ParamField>
+
+<ParamField body="carrier" type="string" required>
+  Carrier name. One of: `maersk`, `msc`, `cmacgm`, `pil`, `one`, `hapag`, `evergreen`, `unknown`.
+</ParamField>
+
+<ParamField body="origin" type="object">
+  <Expandable title="origin">
+    <ParamField body="display_name" type="string">
+      Human-readable origin location name.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="destination" type="object">
+  <Expandable title="destination">
+    <ParamField body="display_name" type="string">
+      Human-readable destination location name.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="bill_of_lading" type="string">
+  Bill of lading number.
+</ParamField>
+
+<ParamField body="booking_number" type="string">
+  Booking number.
+</ParamField>
+
+<ParamField body="importer_name" type="string">
+  Name of the importer.
+</ParamField>
+
+<ParamField body="exporter_name" type="string">
+  Name of the exporter.
+</ParamField>
+
+<ParamField body="reference_importer" type="string">
+  Importer's own reference for this shipment.
+</ParamField>
+
+<ParamField body="depositary" type="string">
+  Depositary name.
+</ParamField>
+
+<ParamField body="product" type="string">
+  Product description.
+</ParamField>
+
+<ParamField body="redestination_number" type="string">
+  Redestination number, if applicable.
+</ParamField>
+
+<ParamField body="containers" type="array" required>
+  At least one container is required.
+  <Expandable title="containers[]">
+    <ParamField body="container_number" type="string" required>
+      ISO container number (e.g. `MSCU1234567`). Must be non-empty.
+    </ParamField>
+    <ParamField body="carrier_code" type="string" required>
+      Carrier code for this container (e.g. `msc`).
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+### Response fields
+
+<ResponseField name="process" type="object">
+  The created process record. Same shape as a list item from `GET /api/processes`.
+</ResponseField>
+
+<ResponseField name="warnings" type="string[]">
+  Array of non-fatal warnings, such as duplicate container numbers.
+</ResponseField>
+
+### Example request
+
+```bash
+curl -X POST https://your-instance.example.com/api/processes \
+  -H "Authorization: Bearer <token>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "reference": "REF-2024-002",
+    "carrier": "msc",
+    "origin": { "display_name": "Qingdao, CN" },
+    "destination": { "display_name": "Rotterdam, NL" },
+    "containers": [
+      { "container_number": "MSCU9876543", "carrier_code": "msc" }
+    ]
+  }'
+```
+
+### Example response
+
+```json
+{
+  "process": {
+    "id": "b2c3d4e5-f6a7-8901-bcde-f12345678901",
+    "reference": "REF-2024-002",
+    "carrier": "msc",
+    "origin": { "display_name": "Qingdao, CN" },
+    "destination": { "display_name": "Rotterdam, NL" },
+    "containers": [
+      {
+        "id": "c2d3e4f5-0002-0002-0002-000000000002",
+        "container_number": "MSCU9876543",
+        "carrier_code": "msc"
+      }
+    ],
+    "created_at": "2024-06-02T09:00:00.000Z",
+    "updated_at": "2024-06-02T09:00:00.000Z",
+    "source": "api",
+    "tracking_validation": {
+      "has_issues": false,
+      "highest_severity": null,
+      "affected_container_count": 0,
+      "top_issue": null
+    }
+  },
+  "warnings": []
+}
+```
+
+---
+
+## Update process
+
+`PATCH /api/processes/:id`
+
+Updates fields on an existing process. All fields are optional — only the fields you include are changed. You can also replace the container list by including `containers`.
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  The process UUID.
+</ParamField>
+
+### Request body
+
+All fields are optional. Same shape as the create request body. Omitting `containers` leaves the existing container list unchanged.
+
+### Example request
+
+```bash
+curl -X PATCH https://your-instance.example.com/api/processes/a1b2c3d4-e5f6-7890-abcd-ef1234567890 \
+  -H "Authorization: Bearer <token>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "reference": "REF-2024-001-UPDATED"
+  }'
+```
+
+---
+
+## Delete process
+
+`DELETE /api/processes/:id`
+
+Deletes a process and all its container associations. Returns `204 No Content` on success. Historical tracking data (snapshots, observations) is preserved in the audit trail.
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  The process UUID.
+</ParamField>
+
+<Warning>
+  Deleting a process removes all container associations. Tracking history (snapshots and observations) is preserved, but the process and its containers are no longer visible in the dashboard.
+</Warning>
+
+### Example request
+
+```bash
+curl -X DELETE https://your-instance.example.com/api/processes/a1b2c3d4-e5f6-7890-abcd-ef1234567890 \
+  -H "Authorization: Bearer <token>"
+```
+
+---
+
+## Enqueue process refresh
+
+`POST /api/processes/:id/refresh`
+
+Enqueues a refresh (sync request) for every container in the process. The operation is asynchronous — containers are added to the `sync_requests` queue and processed by the tracking agent. Returns immediately with the list of enqueued sync request IDs.
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  The process UUID.
+</ParamField>
+
+### Response fields
+
+<ResponseField name="ok" type="boolean">
+  Always `true` on success.
+</ResponseField>
+
+<ResponseField name="processId" type="string">
+  The process UUID that was refreshed.
+</ResponseField>
+
+<ResponseField name="mode" type="string">
+  Always `process` for this endpoint.
+</ResponseField>
+
+<ResponseField name="requestedContainers" type="number">
+  Number of containers in the process that were considered for refresh.
+</ResponseField>
+
+<ResponseField name="queuedContainers" type="number">
+  Number of containers successfully enqueued.
+</ResponseField>
+
+<ResponseField name="syncRequestIds" type="string[]">
+  UUIDs of the created sync requests. Use these with `GET /api/refresh/status` to poll completion.
+</ResponseField>
+
+<ResponseField name="requests" type="array">
+  <Expandable title="requests[]">
+    <ResponseField name="container_number" type="string">
+      Container number for this enqueued request.
+    </ResponseField>
+    <ResponseField name="sync_request_id" type="string">
+      UUID of the sync request.
+    </ResponseField>
+    <ResponseField name="deduped" type="boolean">
+      `true` if an existing open sync request was reused instead of creating a new one.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="failures" type="array">
+  Containers that could not be enqueued, with error messages.
+</ResponseField>
+
+### Example request
+
+```bash
+curl -X POST https://your-instance.example.com/api/processes/a1b2c3d4-e5f6-7890-abcd-ef1234567890/refresh \
+  -H "Authorization: Bearer <token>"
+```
+
+### Example response
+
+```json
+{
+  "ok": true,
+  "processId": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+  "mode": "process",
+  "requestedContainers": 2,
+  "queuedContainers": 2,
+  "syncRequestIds": [
+    "sr-0001-0001-0001-000000000001",
+    "sr-0002-0002-0002-000000000002"
+  ],
+  "requests": [
+    { "container_number": "MAEU1234567", "sync_request_id": "sr-0001-0001-0001-000000000001", "deduped": false },
+    { "container_number": "MAEU7654321", "sync_request_id": "sr-0002-0002-0002-000000000002", "deduped": false }
+  ],
+  "failures": []
+}
+```
+
+---
+
+## Sync all processes
+
+`POST /api/processes/sync`
+
+Enqueues a refresh for every container across all active processes and waits for completion. This is a blocking operation intended for scheduled runs, not for per-process use.
+
+### Response fields
+
+<ResponseField name="ok" type="boolean">
+  Always `true` on success.
+</ResponseField>
+
+<ResponseField name="syncedProcesses" type="number">
+  Number of processes that were synced.
+</ResponseField>
+
+<ResponseField name="syncedContainers" type="number">
+  Number of containers that were synced.
+</ResponseField>
+
+### Example request
+
+```bash
+curl -X POST https://your-instance.example.com/api/processes/sync \
+  -H "Authorization: Bearer <token>"
+```
+
+---
+
+## Sync a single process
+
+`POST /api/processes/:id/sync`
+
+Enqueues a refresh for all containers in the specified process and waits for completion.
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  The process UUID.
+</ParamField>
+
+### Response fields
+
+<ResponseField name="ok" type="boolean">
+  Always `true` on success.
+</ResponseField>
+
+<ResponseField name="processId" type="string">
+  The process UUID that was synced.
+</ResponseField>
+
+<ResponseField name="syncedContainers" type="number">
+  Number of containers that were synced.
+</ResponseField>
+
+### Example request
+
+```bash
+curl -X POST https://your-instance.example.com/api/processes/a1b2c3d4-e5f6-7890-abcd-ef1234567890/sync \
+  -H "Authorization: Bearer <token>"
+```
+
+<Note>
+  For non-blocking refresh, use `POST /api/processes/:id/refresh` instead. The `/sync` endpoint waits for all containers to finish before returning.
+</Note>
+
+---
+
+<CardGroup cols={2}>
+  <Card title="Containers API" icon="box" href="/api/containers">
+    Manage container records within a process.
+  </Card>
+  <Card title="Refresh API" icon="arrows-rotate" href="/api/refresh">
+    Enqueue single-container sync requests and check status.
+  </Card>
+</CardGroup>

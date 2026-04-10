@@ -1,0 +1,175 @@
+---
+title: "Agent Targets API: lease sync work for agents"
+description: "GET /api/agent/targets — lease pending sync requests. Agents receive container and carrier targets, then post raw payloads to the snapshot ingest endpoint."
+---
+
+The Agent Targets API is the entry point for tracking agents. An agent calls `GET /api/agent/targets` to atomically lease a batch of pending sync requests. Each leased target contains the container number and carrier provider the agent must fetch. After fetching, the agent posts the raw carrier payload to `POST /api/tracking/snapshots/ingest` before the lease expires.
+
+<Warning>
+  This endpoint is for the tracking agent, not for operators. Operators managing shipments should use the [Processes API](/api/processes) and [Refresh API](/api/refresh). The agent targets endpoint requires a dedicated agent token.
+</Warning>
+
+## How the lease cycle works
+
+```mermaid
+sequenceDiagram
+    Agent->>API: GET /api/agent/targets?tenant_id=...
+    API->>Agent: 200 { targets: [...], leased_until: "..." }
+    loop For each target
+        Agent->>Carrier: Fetch tracking data
+        Agent->>API: POST /api/tracking/snapshots/ingest
+        API->>Agent: 202 { ok: true, snapshot_id: "..." }
+    end
+```
+
+1. The agent calls `GET /api/agent/targets` to receive a batch of sync requests in `LEASED` state.
+2. For each target, the agent fetches tracking data from the carrier API.
+3. The agent posts the raw payload to `POST /api/tracking/snapshots/ingest` with the `sync_request_id`.
+4. If ingest succeeds, the sync request transitions to `DONE`.
+5. If the lease expires before ingest, the sync request returns to `PENDING` automatically.
+
+<Note>
+  Agents must not hold leases indefinitely. The lease expiry (`leased_until`) is the hard deadline for submitting results. Recovery from a stuck agent is automatic — the lease expires and the work is re-queued.
+</Note>
+
+## Authentication
+
+All requests to this endpoint require a **Bearer token** issued to the agent:
+
+```
+Authorization: Bearer <agent-token>
+```
+
+The `tenant_id` query parameter must match the tenant encoded in the agent token. Requests with a mismatched `tenant_id` receive `403 Forbidden`.
+
+The agent can also identify itself with an optional `x-agent-id` header. If omitted, the `User-Agent` header is used as a fallback identifier for telemetry.
+
+---
+
+## Get agent targets
+
+`GET /api/agent/targets`
+
+Leases a batch of pending sync requests and returns them as targets for the agent to process.
+
+### Query parameters
+
+<ParamField query="tenant_id" type="string" required>
+  UUID of the tenant. Must match the tenant encoded in the agent token.
+</ParamField>
+
+<ParamField query="limit" type="number">
+  Maximum number of targets to lease in this request. Must be between 1 and 100. Defaults to `10`.
+</ParamField>
+
+<ParamField query="recover_owned_leases" type="boolean">
+  When `true` (or `1`), the agent requests any existing leases it already holds in addition to new ones. Use this for crash recovery — if the agent restarted mid-cycle, it can reclaim its in-flight work. Defaults to `false`.
+</ParamField>
+
+### Request headers
+
+<ParamField header="Authorization" type="string" required>
+  `Bearer <agent-token>` — the agent authentication token.
+</ParamField>
+
+<ParamField header="x-agent-id" type="string">
+  Optional agent identifier for observability. Falls back to `User-Agent` if omitted.
+</ParamField>
+
+### Response fields
+
+<ResponseField name="targets" type="array">
+  Leased sync targets for the agent to process. Empty array if no work is available.
+  <Expandable title="targets[]">
+    <ResponseField name="sync_request_id" type="string">
+      UUID of the leased sync request. Must be included in the snapshot ingest request body.
+    </ResponseField>
+    <ResponseField name="provider" type="string">
+      Carrier provider to fetch from: `maersk`, `msc`, `cmacgm`, `pil`, or `one`.
+    </ResponseField>
+    <ResponseField name="ref_type" type="string">
+      Always `container`.
+    </ResponseField>
+    <ResponseField name="ref" type="string">
+      Container number to fetch tracking data for (e.g. `MSCU1234567`).
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="leased_until" type="string | null">
+  ISO 8601 timestamp representing the lease expiry for this batch. The agent must submit all results before this deadline. `null` if no targets were returned.
+</ResponseField>
+
+<ResponseField name="queue_lag_seconds" type="number | null">
+  Approximate age in seconds of the oldest `PENDING` sync request in the queue. Useful for monitoring queue health. `null` if the queue is empty.
+</ResponseField>
+
+### Example request
+
+```bash
+curl "https://your-instance.example.com/api/agent/targets?tenant_id=t1a2b3c4-0000-0000-0000-000000000001&limit=5" \
+  -H "Authorization: Bearer <agent-token>" \
+  -H "x-agent-id: my-agent-instance-01"
+```
+
+### Example response
+
+```json
+{
+  "targets": [
+    {
+      "sync_request_id": "sr-0001-0001-0001-000000000001",
+      "provider": "msc",
+      "ref_type": "container",
+      "ref": "MSCU1234567"
+    },
+    {
+      "sync_request_id": "sr-0002-0002-0002-000000000002",
+      "provider": "maersk",
+      "ref_type": "container",
+      "ref": "MAEU7654321"
+    }
+  ],
+  "leased_until": "2024-06-01T12:15:00.000Z",
+  "queue_lag_seconds": 42
+}
+```
+
+---
+
+## Agent capabilities
+
+The agent token encodes a list of provider capabilities. The `GET /api/agent/targets` endpoint only returns targets for providers the agent is authorized to handle. For example, an agent with capabilities `["msc", "maersk"]` will never receive targets for `cmacgm`, `pil`, or `one`.
+
+This allows you to run specialized agent instances, each handling a subset of carriers, or a single general-purpose agent that handles all providers.
+
+---
+
+## Lease recovery
+
+If the agent crashes or restarts mid-cycle, call `GET /api/agent/targets` with `recover_owned_leases=true`. This returns any targets the agent already holds in `LEASED` state, allowing the agent to resume without re-queuing work.
+
+If the lease expiry (`leased_until`) has already passed, those sync requests are returned to `PENDING` and will be picked up in the next normal lease cycle.
+
+---
+
+## Submitting results
+
+After fetching from the carrier, the agent must call `POST /api/tracking/snapshots/ingest` with:
+
+- The raw carrier payload in the `raw` field.
+- The `sync_request_id` from the leased target.
+- The `provider` and container `ref.value` matching the target.
+
+See the [Snapshots API](/api/snapshots) for the full request schema and error handling.
+
+---
+
+<CardGroup cols={2}>
+  <Card title="Snapshots API" icon="database" href="/api/snapshots">
+    Submit carrier payloads after fetching from the target carrier.
+  </Card>
+  <Card title="Sync architecture" icon="sitemap" href="/architecture/sync-architecture">
+    Learn how agents, leases, and the sync queue fit together.
+  </Card>
+</CardGroup>

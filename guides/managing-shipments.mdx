@@ -1,0 +1,90 @@
+---
+title: "Manage shipments, containers, and carrier data"
+description: "Create and manage shipment processes in Container Tracker — add containers, assign carriers, and track active shipments from the operational dashboard."
+---
+
+The shipments section is where you create and manage the processes that Container Tracker monitors. Each process groups a set of containers under a single reference, carrier, origin, and destination. Once a process is created, tracking begins immediately and the dashboard shows live operational status for every container.
+
+## Creating a shipment process
+
+<Steps>
+  <Step title="Navigate to the dashboard">
+    Open Container Tracker and go to the main dashboard. The dashboard shows all active processes with their current alert severity and container statuses.
+  </Step>
+  <Step title="Open the new process form">
+    Click **New Process** (or **Create Shipment**) in the top-right area of the dashboard. A form opens for you to enter the process details.
+  </Step>
+  <Step title="Fill in the process details">
+    Complete all required fields:
+
+    - **Process Reference** — your internal reference number or booking code for this shipment
+    - **Origin** — the port or location where the shipment starts
+    - **Destination** — the port or location where the shipment is delivered
+    - **Carrier** — select the shipping line from the dropdown:
+      - Maersk (MAEU)
+      - MSC (MSCU)
+      - CMA CGM (CMAU)
+      - ONE (ONEY)
+      - PIL (PILU)
+    - **Container numbers** — enter one or more container numbers to track under this process
+  </Step>
+  <Step title="Submit the form">
+    Click **Create** (or **Save**). Container Tracker creates the process and registers all containers for tracking. The process appears on the dashboard immediately and is ready for its first sync.
+  </Step>
+</Steps>
+
+<Note>
+  If you remove a container from a process and then need to add it back, you can re-add the same container number within that process. Uniqueness is checked within the process only — the same container number can exist in different processes if needed.
+</Note>
+
+## Managing containers in a process
+
+After creating a process, you can add or remove containers at any time from the process detail view.
+
+**Adding a container** — Open the process, click **Add Container**, enter the container number, and save. The new container inherits the carrier code from the process and is immediately queued for tracking.
+
+**Removing a container** — Find the container in the process detail, click the remove action, and confirm. Historical tracking data for the container is preserved in the audit trail; only the active association is removed.
+
+**Viewing container tracking status** — Each container shows its current derived status (for example `LOADED_ON_VESSEL`, `IN_TRANSIT`, `DISCHARGED`) alongside any active alerts. Status is always derived from observations — it is never set manually.
+
+## Editing a process
+
+To update an existing process, open the process detail and use the edit action. You can change:
+
+- **Carrier** — updating the carrier updates the carrier code on all containers in the process accordingly
+- **Process Reference** — update your internal booking or reference number
+- **Origin / Destination** — correct or update the route
+
+<Warning>
+  Changing the carrier on a process reassigns the carrier code for every container in that process. Make sure the new carrier is the correct one for all containers before saving, since tracking syncs will use the updated carrier.
+</Warning>
+
+## Dashboard features
+
+The dashboard is a high-density operational scan surface. It shows all active processes in a sortable table with the following columns:
+
+| Column | Description |
+|--------|-------------|
+| Alert severity | The highest-severity active alert for the process (danger > warning > info) |
+| Status | Current derived status of the container |
+| Container | Container number |
+| Reference | Your process reference number |
+| Carrier | The assigned carrier |
+
+**Sorting** — Click any sortable column header to sort the table. The default sort is by alert severity, so the most urgent shipments appear first.
+
+**Alert severity indicators** — The alert column uses color to signal urgency at a glance:
+- **Red (danger)** — immediate attention required
+- **Yellow (warning)** — monitor closely
+- **Blue (info)** — informational, no immediate action needed
+
+Hover over the alert icon to see a tooltip with the dominant alert and the count of any additional alerts for that process.
+
+<CardGroup cols={2}>
+  <Card title="Reading the timeline" icon="list-timeline" href="/guides/reading-timeline">
+    Learn how to interpret ACTUAL and EXPECTED events in the shipment timeline.
+  </Card>
+  <Card title="Understanding alerts" icon="triangle-exclamation" href="/guides/understanding-alerts">
+    See what each alert category means and how to respond.
+  </Card>
+</CardGroup>

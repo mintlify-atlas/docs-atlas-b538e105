@@ -1,0 +1,227 @@
+---
+title: "Alerts API: retrieve derived shipment alerts"
+description: "GET /api/alerts — query derived alerts by container or process. Alerts are pipeline-computed; clients display them but must never recalculate their semantics."
+---
+
+The Alerts API exposes the tracking alerts derived by the backend pipeline. Alerts are generated automatically when the tracking system detects conditions such as a missed ETA, a customs hold, an unexpected transshipment, or a data inconsistency. They are never created or modified directly by API consumers.
+
+<Info>
+  Alerts are backend-owned. The correct way to act on an alert is to read it, display it, and optionally acknowledge it via `PATCH /api/alerts`. Never replicate alert logic in your client — the backend is the single source of truth for alert semantics.
+</Info>
+
+## Alert categories and types
+
+| Category | Alert type | Trigger |
+|---|---|---|
+| `movement` | `TRANSSHIPMENT` | Container is transshipping at an unexpected port |
+| `movement` | `PORT_CHANGE` | Destination port changed after loading |
+| `eta` | `ETA_PASSED` | Expected arrival date has passed without confirmation |
+| `eta` | `ETA_MISSING` | No ETA is available for an in-transit container |
+| `customs` | `CUSTOMS_HOLD` | Customs hold detected at a port |
+| `data` | `DATA_INCONSISTENT` | Carrier data has internal inconsistencies (e.g. conflicting actuals) |
+
+## Alert severity levels
+
+| Severity | Meaning |
+|---|---|
+| `danger` | Immediate attention required |
+| `warning` | Monitor closely |
+| `info` | Informational, no immediate action needed |
+| `success` | Condition resolved |
+
+## Fact alerts vs. monitoring alerts
+
+Container Tracker produces two kinds of alerts:
+
+- **Fact alerts** — derived from observation facts (e.g. a transshipment event was recorded). These may be `retroactive: true` when they are raised after the triggering event already occurred in the historical record.
+- **Monitoring alerts** — derived from the current time relative to expectations (e.g. ETA has passed). These are never retroactive.
+
+---
+
+## List alerts for a container
+
+`GET /api/alerts`
+
+Returns active alerts for a specific container.
+
+### Query parameters
+
+<ParamField query="container_id" type="string" required>
+  UUID of the container to query alerts for.
+</ParamField>
+
+### Response fields
+
+<ResponseField name="[].id" type="string">
+  Unique identifier for the alert (UUID).
+</ResponseField>
+
+<ResponseField name="[].container_number" type="string">
+  Container number this alert applies to.
+</ResponseField>
+
+<ResponseField name="[].category" type="string">
+  Alert category: `eta`, `movement`, `customs`, or `data`.
+</ResponseField>
+
+<ResponseField name="[].type" type="string">
+  Alert type: `TRANSSHIPMENT`, `CUSTOMS_HOLD`, `PORT_CHANGE`, `ETA_PASSED`, `ETA_MISSING`, or `DATA_INCONSISTENT`.
+</ResponseField>
+
+<ResponseField name="[].severity" type="string">
+  Alert severity: `info`, `warning`, `danger`, or `success`.
+</ResponseField>
+
+<ResponseField name="[].lifecycle_state" type="string">
+  Alert lifecycle state: `ACTIVE`, `ACKED`, or `AUTO_RESOLVED`.
+</ResponseField>
+
+<ResponseField name="[].message_key" type="string">
+  i18n message key (e.g. `alerts.transshipmentDetected`). Use this to look up a localized message string.
+</ResponseField>
+
+<ResponseField name="[].message_params" type="object">
+  Parameters for the message template. Keys depend on `message_key`:
+  - `alerts.transshipmentDetected`: `{ port, fromVessel, toVessel }`
+  - `alerts.customsHoldDetected`: `{ location }`
+  - Other keys: `{}` (empty)
+</ResponseField>
+
+<ResponseField name="[].detected_at" type="string">
+  ISO 8601 timestamp when the alert condition was first detected.
+</ResponseField>
+
+<ResponseField name="[].triggered_at" type="string">
+  ISO 8601 timestamp when the alert was first triggered (may differ from `detected_at` for deferred alerts).
+</ResponseField>
+
+<ResponseField name="[].retroactive" type="boolean">
+  `true` when this is a fact alert raised against a historical observation, not a real-time event.
+</ResponseField>
+
+<ResponseField name="[].provider" type="string | null">
+  Carrier provider that produced the underlying data for this alert.
+</ResponseField>
+
+<ResponseField name="[].acked_at" type="string | null">
+  ISO 8601 timestamp when this alert was acknowledged, or `null` if not yet acknowledged.
+</ResponseField>
+
+<ResponseField name="[].resolved_at" type="string | null">
+  ISO 8601 timestamp when the alert auto-resolved, or `null` if still active.
+</ResponseField>
+
+<ResponseField name="[].resolved_reason" type="string | null">
+  Why the alert resolved: `condition_cleared` (the underlying condition no longer applies) or `terminal_state` (the shipment reached a final state). `null` if not resolved.
+</ResponseField>
+
+### Example request
+
+```bash
+curl "https://your-instance.example.com/api/alerts?container_id=c1d2e3f4-0001-0001-0001-000000000001" \
+  -H "Authorization: Bearer <token>"
+```
+
+### Example response
+
+```json
+[
+  {
+    "id": "alert-0001-0001-0001-000000000001",
+    "container_number": "MSCU1234567",
+    "category": "eta",
+    "type": "ETA_PASSED",
+    "severity": "danger",
+    "lifecycle_state": "ACTIVE",
+    "message_key": "alerts.etaPassed",
+    "message_params": {},
+    "detected_at": "2024-06-01T00:00:00.000Z",
+    "triggered_at": "2024-06-01T00:00:00.000Z",
+    "retroactive": false,
+    "provider": "msc",
+    "acked_at": null,
+    "resolved_at": null,
+    "resolved_reason": null
+  },
+  {
+    "id": "alert-0002-0002-0002-000000000002",
+    "container_number": "MSCU1234567",
+    "category": "movement",
+    "type": "TRANSSHIPMENT",
+    "severity": "warning",
+    "lifecycle_state": "ACTIVE",
+    "message_key": "alerts.transshipmentDetected",
+    "message_params": {
+      "port": "SGSIN",
+      "fromVessel": "MSC TOKYO",
+      "toVessel": "MSC VENICE"
+    },
+    "detected_at": "2024-05-28T14:00:00.000Z",
+    "triggered_at": "2024-05-28T14:00:00.000Z",
+    "retroactive": false,
+    "provider": "msc",
+    "acked_at": null,
+    "resolved_at": null,
+    "resolved_reason": null
+  }
+]
+```
+
+---
+
+## Acknowledge or unacknowledge an alert
+
+`PATCH /api/alerts`
+
+Acknowledges or unacknowledges a specific alert. Acknowledged alerts are still returned by the API but have `acked_at` set and `lifecycle_state` equal to `ACKED`.
+
+### Request body
+
+<ParamField body="alert_id" type="string" required>
+  UUID of the alert to act on.
+</ParamField>
+
+<ParamField body="action" type="string" required>
+  Action to perform: `acknowledge` or `unacknowledge`.
+</ParamField>
+
+<ParamField body="acked_by" type="string | null">
+  Identifier of the user or system performing the acknowledgement (e.g. a user ID or email). Optional.
+</ParamField>
+
+<ParamField body="acked_source" type="string | null">
+  Surface where the acknowledgement was triggered: `dashboard`, `process_view`, or `api`. Optional.
+</ParamField>
+
+### Example request
+
+```bash
+curl -X PATCH https://your-instance.example.com/api/alerts \
+  -H "Authorization: Bearer <token>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "alert_id": "alert-0001-0001-0001-000000000001",
+    "action": "acknowledge",
+    "acked_by": "user@example.com",
+    "acked_source": "api"
+  }'
+```
+
+---
+
+## Alerts on a process detail response
+
+Alerts are also embedded in the process detail response from `GET /api/processes/:id`. The `alerts` array on the process detail contains all active tracking alerts across every container in the process. This is the most efficient way to read alerts in the context of a full process view.
+
+For incident-level grouping, the process detail also includes `alert_incidents`, which groups related alerts into incidents with summary counts.
+
+---
+
+<CardGroup cols={2}>
+  <Card title="Understanding alerts" icon="triangle-exclamation" href="/guides/understanding-alerts">
+    Learn what each alert category means and how to respond.
+  </Card>
+  <Card title="Concepts: alerts" icon="bell" href="/concepts/alerts">
+    Domain model for how alerts are derived and classified.
+  </Card>
+</CardGroup>

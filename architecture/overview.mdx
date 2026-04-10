@@ -1,0 +1,71 @@
+---
+title: "Container Tracker architecture and design principles"
+description: "Container Tracker uses DDD bounded contexts with inward-only dependencies. All tracking state — timeline, status, alerts — is derived from immutable snapshots."
+---
+
+Container Tracker is structured around Domain-Driven Design principles. The codebase is divided into bounded contexts that own their semantic models, capabilities that orchestrate across those contexts, and a strict inward-only dependency rule that keeps domain logic free of infrastructure concerns. Every tracking state — timeline, status, alerts — is derived from immutable snapshots, never stored as primary truth.
+
+## High-level structure
+
+```text
+src/
+  modules/          # Bounded Contexts (semantic source of truth)
+    process/        # Shipment grouping
+    container/      # Container identity
+    tracking/       # Domain truth (timeline, status, alerts)
+  capabilities/     # Cross-cutting feature slices
+    sync/           # Async sync orchestration
+    search/         # Global search
+    dashboard/      # Dashboard read models
+    export-import/  # Data export/import
+  routes/           # Framework routing layer
+  shared/           # Pure utilities, shared UI, infra helpers
+```
+
+## Core design principles
+
+**1. Domain drives the UI.** The domain defines tracking truth. The UI renders what the domain produces. No status, timeline item, or alert is derived inside a UI component.
+
+**2. Events are immutable.** Raw carrier payloads (snapshots) are never modified after ingestion. Observations are append-only. Corrections arrive as new facts, not rewrites.
+
+**3. Status is derived.** Status is computed from the observation chain on every read. It is never persisted as a primary field that could go stale.
+
+**4. Conflicts are exposed.** When multiple ACTUAL observations exist for the same event series, the system surfaces the conflict rather than silently picking one. Uncertainty is valid domain state.
+
+**5. Dependencies flow inward.** The domain layer has no external dependencies. Infrastructure depends on domain, never the reverse.
+
+## Layer dependency model
+
+Each module follows a four-layer structure. Dependencies are strictly inward:
+
+```text
+domain ← application ← infrastructure ← interface
+```
+
+The domain layer defines entities, value objects, and invariants. Application orchestrates use cases. Infrastructure implements persistence and external integrations. Interface handles HTTP request/response adaptation.
+
+## File naming conventions
+
+File names signal the responsibility of the code they contain:
+
+| Pattern | Responsibility |
+|---------|----------------|
+| `*.vm.ts` | ViewModel shape/type only — no behavior |
+| `*.ui-mapper.ts` | HTTP DTO → ViewModel mapping only |
+| `*.service.ts` | UI behavior: sort, filter, group, selection logic |
+| `*.readmodel.ts` | Backend projection owned by the semantic BC |
+
+<Note>
+ViewModel files must never contain domain derivation logic. If a file named `*.vm.ts` computes status or classifies a timeline series, that is a boundary violation.
+</Note>
+
+## Explore further
+
+<CardGroup cols={2}>
+  <Card title="Bounded contexts" icon="boxes-stacked" href="/architecture/bounded-contexts">
+    Responsibilities and dependency rules for the process, container, and tracking BCs.
+  </Card>
+  <Card title="Sync architecture" icon="arrows-rotate" href="/architecture/sync-architecture">
+    How the async sync agent, queue, and ingestion pipeline work together.
+  </Card>
+</CardGroup>

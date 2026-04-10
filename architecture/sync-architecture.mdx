@@ -1,0 +1,86 @@
+---
+title: "Async sync pipeline and agent architecture"
+description: "How the sync agent leases work from the queue, fetches raw carrier payloads, and hands off to the server-side ingestion and derivation pipeline."
+---
+
+Container Tracker separates carrier data fetching from tracking pipeline execution. A lightweight agent runtime polls a `sync_requests` queue, fetches raw payloads from carrier APIs, and posts them to the server. The server owns all normalization, derivation, and state updates. This split means the agent can be deployed independently and never touches domain logic.
+
+## High-level sync flow
+
+```text
+UI
+  → POST /api/refresh or /api/processes/*/refresh
+  → server enqueues into sync_requests
+  → agent leases targets from GET /api/agent/targets
+  → agent fetches provider payload
+  → agent POSTs raw payload to /api/tracking/snapshots/ingest
+  → server persists snapshot and runs tracking pipeline
+  → server marks sync_requests DONE/FAILED
+  → UI sees changes via Supabase realtime
+  → UI refetches process read models
+```
+
+## sync_requests queue states
+
+The `sync_requests` table is the operational backbone of the sync system. Every sync request moves through a defined state machine:
+
+| State | Meaning |
+|-------|---------|
+| `PENDING` | Queued, waiting to be leased by the agent |
+| `LEASED` | Agent is currently fetching the carrier payload |
+| `DONE` | Snapshot ingested and pipeline completed successfully |
+| `FAILED` | Error occurred during fetch or ingestion |
+
+<Note>
+  Repeated sync requests for the same container may reuse an existing open `sync_requests` row rather than creating a new one. This deduplication is handled by the `enqueue_sync_request` database function, so the UI does not need to guard against duplicate submissions.
+</Note>
+
+## Component responsibilities
+
+| Component | Responsibility |
+|-----------|----------------|
+| `POST /api/refresh` | Enqueue a single container sync request |
+| `POST /api/processes/:id/refresh` | Enqueue sync requests for all containers in a process |
+| `GET /api/agent/targets` | Authenticate the agent and lease pending work |
+| Agent runtime | Schedule fetch cycles, fetch carrier payloads, post raw data |
+| `POST /api/tracking/snapshots/ingest` | Validate lease, persist snapshot, run full tracking pipeline |
+| Realtime helpers | Subscribe to `sync_requests` changes and trigger UI refetch |
+
+## Agent responsibilities
+
+The agent is intentionally thin. It handles scheduling and provider I/O, but never domain logic:
+
+- Leases sync targets from the server via `GET /api/agent/targets`
+- Fetches raw carrier payloads using REST or Puppeteer (Maersk uses a headless browser flow)
+- Posts the raw payload to `POST /api/tracking/snapshots/ingest`
+- Does **not** run normalization, derivation, or alert detection — the server owns all of that
+
+## Server-side ingestion pipeline
+
+When the agent posts a raw snapshot, the server runs a deterministic pipeline:
+
+<Steps>
+  <Step title="Validate agent lease">
+    The server confirms the agent token is valid and that the snapshot corresponds to an active `LEASED` row in `sync_requests`.
+  </Step>
+  <Step title="Resolve container">
+    The container number from the payload is resolved to a `ContainerEntity` in the container BC.
+  </Step>
+  <Step title="Persist snapshot">
+    The raw carrier payload is stored as an immutable snapshot. Snapshots are never modified after this point.
+  </Step>
+  <Step title="Run tracking pipeline">
+    The pipeline executes in sequence: normalize observations → diff against existing observations → persist new observations (append-only) → derive timeline → derive status → detect and persist alerts.
+  </Step>
+  <Step title="Finalize sync request">
+    The corresponding `sync_requests` row is marked `DONE`. If any step in the pipeline fails, the row is marked `FAILED` with the error recorded.
+  </Step>
+</Steps>
+
+## Realtime UI updates
+
+The UI subscribes to Supabase Postgres changes on the `public.sync_requests` table. When a row transitions to `DONE` or `FAILED`, the UI detects the change and refetches the process read model to display the updated timeline and status. Polling is used as a fallback and watchdog alongside the realtime subscription.
+
+<Info>
+  There is no webhook, SSE, or native WebSocket flow. Automatic sync is driven by the agent's interval scheduler and the Supabase realtime channel.
+</Info>

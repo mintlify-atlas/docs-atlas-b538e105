@@ -1,0 +1,145 @@
+---
+title: "How the tracking pipeline processes carrier data"
+description: "Follow carrier data from raw snapshot through normalization, series classification, timeline derivation, status computation, and alert detection."
+---
+
+When a carrier API responds to a sync request, the raw payload does not go directly into any domain state. Instead, it enters a strict, one-way pipeline that transforms immutable facts into a deterministic timeline, a derived status, and a set of operational alerts. No stage modifies the output of a previous stage — data only flows forward.
+
+## Pipeline overview
+
+```text
+Carrier API
+    ↓
+Raw Snapshot (immutable, preserved)
+    ↓
+Normalized Observations (append-only facts)
+    ↓
+Series Classification
+    ↓
+Timeline Derivation (ACTUAL takes precedence)
+    ↓
+Status Derivation (derived, never stored)
+    ↓
+Alert Detection
+```
+
+Each stage has a clearly defined responsibility and produces output that the next stage consumes. The stages are described in detail below.
+
+## Pipeline stages
+
+<Steps>
+  <Step title="Snapshot ingestion">
+    The agent fetches the raw carrier payload and posts it to the server. The server stores it verbatim as a **Snapshot** before any normalization occurs.
+
+    The snapshot captures:
+    - The raw JSON response from the carrier API
+    - The provider identity (Maersk, MSC, CMA CGM, ONE, PIL)
+    - The container it was fetched for
+    - The exact timestamp of the API call
+
+    Snapshots are immutable. If the payload cannot be parsed, the snapshot is still stored and a `parse_error` is recorded — the raw data is never discarded.
+
+    <Note>
+      Every downstream fact can be traced back to a snapshot. The snapshot is the permanent audit record.
+    </Note>
+  </Step>
+
+  <Step title="Normalization">
+    The snapshot payload is passed through a carrier-specific normalizer that maps provider event labels to canonical event types.
+
+    During normalization:
+    - Carrier-specific event descriptions are mapped to canonical types (`GATE_IN`, `LOAD`, `TERMINAL_MOVE`, etc.)
+    - Each normalized event becomes an **ObservationDraft**
+    - A deterministic **fingerprint** is computed for each draft from its semantic fields (container number, event type, time type, event time, location, vessel, voyage)
+    - Drafts with fingerprints already present in the database are discarded — this ensures idempotency across repeated syncs
+
+    Only novel observations are written. The observation store is append-only.
+
+    <Warning>
+      Fingerprints must be deterministic and based on semantic fields — not on carrier-assigned event IDs, which can be unstable across snapshots.
+    </Warning>
+  </Step>
+
+  <Step title="Series classification">
+    Observations that refer to the same semantic milestone are grouped into a **Series**.
+
+    A series is identified by a key derived from the event type and semantic location. For example, all `LOAD` observations at a given port — whether EXPECTED updates or the eventual ACTUAL — belong to the same series.
+
+    Each observation in a series is classified as one of:
+    - **ACTUAL** — a confirmed event
+    - **ACTIVE_EXPECTED** — a prediction whose date has not yet passed
+    - **EXPIRED_EXPECTED** — a prediction whose date has passed without a corresponding ACTUAL
+    - **REDUNDANT** — an EXPECTED that arrived after an ACTUAL in the same series (preserved as fact, hidden by default in display)
+
+    Series classification happens at derivation time — no classification state is persisted.
+  </Step>
+
+  <Step title="Timeline derivation">
+    From the full set of classified observations, the pipeline derives the **Timeline** — a chronologically ordered sequence of tracking events, each representing one semantic milestone.
+
+    Primary selection follows the **safe-first rule**:
+
+    1. If any ACTUAL exists in a series → the latest ACTUAL is the primary event.
+    2. If no ACTUAL exists → the latest non-expired EXPECTED is the primary event.
+
+    This ensures the timeline always shows the most operationally reliable event for each milestone. EXPECTED events that have expired are marked explicitly rather than silently hidden.
+
+    If a series contains multiple ACTUAL events (a conflict), the latest ACTUAL is shown as primary and the series is flagged as conflicted.
+
+    <Note>
+      The timeline is fully reproducible from the observation history. It is never stored as state — it is always re-derived on demand.
+    </Note>
+  </Step>
+
+  <Step title="Status derivation">
+    Container status is derived from the timeline. The derivation scans the timeline for the latest milestone that advances the container lifecycle and maps it to a canonical status value.
+
+    Status rules:
+    - Status is **monotonic where possible** — it does not regress unless a domain rule explicitly permits it
+    - `TERMINAL_MOVE` events are status-neutral — they appear in the timeline as operational facts but do not advance the lifecycle stage on their own
+    - When observation data is insufficient, status resolves to `UNKNOWN`
+
+    <Warning>
+      Status is never stored as a primary source of truth. Any component that needs the current status must derive it from the timeline at read time.
+    </Warning>
+  </Step>
+
+  <Step title="Alert detection">
+    The final stage scans the derived facts and current temporal context for operational exceptions and emits **Alerts**.
+
+    Two distinct types of alerts are produced:
+
+    **Fact alerts** are derived from historical events. They may be retroactive — for example, a customs hold detected after a new snapshot is ingested. Fact alerts carry `retroactive: true` when applicable.
+
+    **Monitoring alerts** are time-sensitive conditions evaluated against "now" — for example, an ETA delay detected because the predicted arrival date has passed without a corresponding ACTUAL. Monitoring alerts must never be retroactive.
+
+    Alerts are deduplicated via fingerprint, just like observations. The same condition does not produce duplicate alert entries across syncs.
+  </Step>
+</Steps>
+
+## What the UI receives
+
+The UI consumes the outputs of this pipeline as canonical read models:
+
+- `TrackingTimelineItem[]` — the derived timeline, with series grouping and primary selection already applied
+- Derived status — computed and supplied by the backend
+- Alert list — fact and monitoring alerts, with category and severity
+
+<Warning>
+  The UI must not re-derive timeline, status, or alerts from raw observation data. It receives the final output of the pipeline and is responsible only for formatting, localization, and rendering.
+</Warning>
+
+<CardGroup cols={2}>
+  <Card title="Domain model" icon="database" href="/concepts/domain-model">
+    Understand snapshots, observations, and the key invariants.
+  </Card>
+  <Card title="Event types" icon="list" href="/concepts/event-types">
+    See all canonical event types and how ACTUAL vs EXPECTED is handled.
+  </Card>
+  <Card title="Alerts" icon="bell" href="/concepts/alerts">
+    Explore alert categories, severity levels, and the fact vs monitoring distinction.
+  </Card>
+  <Card title="Sync and refresh" icon="rotate" href="/guides/sync-and-refresh">
+    Learn how to trigger syncs and what happens when carrier data is fetched.
+  </Card>
+</CardGroup>

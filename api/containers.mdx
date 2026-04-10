@@ -1,0 +1,211 @@
+---
+title: "Containers API: manage container records"
+description: "Add, list, and remove containers within a shipment process. Each container holds an ISO number and carrier code used by the sync agent to fetch tracking data."
+---
+
+The Containers API manages the physical container records associated with a shipment process. Containers are always owned by a process — you cannot create a container without a process. Each container holds an ISO container number and a carrier code, which together determine which carrier API the tracking agent uses to fetch shipment data.
+
+<Note>
+  The most common way to manage containers is through the Processes API. When you create or update a process with a `containers` array, the API handles container creation automatically. Use the Containers API directly when you need fine-grained control over individual containers.
+</Note>
+
+## List containers in a process
+
+`GET /api/processes/:id/containers`
+
+Returns all containers associated with the specified process.
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  The process UUID.
+</ParamField>
+
+### Response fields
+
+<ResponseField name="[].id" type="string">
+  Unique identifier for the container record (UUID).
+</ResponseField>
+
+<ResponseField name="[].container_number" type="string">
+  ISO container number (e.g. `MSCU1234567`).
+</ResponseField>
+
+<ResponseField name="[].carrier_code" type="string | null">
+  Carrier code that determines which provider the agent uses for tracking (e.g. `msc`, `maersk`, `cmacgm`, `pil`, `one`).
+</ResponseField>
+
+<ResponseField name="[].process_id" type="string">
+  UUID of the parent process this container belongs to.
+</ResponseField>
+
+<ResponseField name="[].created_at" type="string">
+  ISO 8601 timestamp when the container record was created.
+</ResponseField>
+
+### Example request
+
+```bash
+curl https://your-instance.example.com/api/processes/a1b2c3d4-e5f6-7890-abcd-ef1234567890/containers \
+  -H "Authorization: Bearer <token>"
+```
+
+### Example response
+
+```json
+[
+  {
+    "id": "c1d2e3f4-0001-0001-0001-000000000001",
+    "container_number": "MAEU1234567",
+    "carrier_code": "maersk",
+    "process_id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+    "created_at": "2024-05-15T08:00:00.000Z"
+  },
+  {
+    "id": "c2d3e4f5-0002-0002-0002-000000000002",
+    "container_number": "MAEU7654321",
+    "carrier_code": "maersk",
+    "process_id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+    "created_at": "2024-05-15T08:01:00.000Z"
+  }
+]
+```
+
+---
+
+## Add container to a process
+
+`POST /api/processes/:id/containers`
+
+Adds a new container to an existing process. The container is immediately eligible for tracking once added. If the process has a default carrier, use the matching carrier code.
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  The process UUID.
+</ParamField>
+
+### Request body
+
+<ParamField body="container_number" type="string" required>
+  ISO container number (e.g. `MSCU1234567`). Must be non-empty.
+</ParamField>
+
+<ParamField body="carrier_code" type="string" required>
+  Carrier code for this container. Must match one of the supported providers: `maersk`, `msc`, `cmacgm`, `pil`, `one`.
+</ParamField>
+
+### Response fields
+
+<ResponseField name="id" type="string">
+  UUID of the newly created container record.
+</ResponseField>
+
+<ResponseField name="container_number" type="string">
+  ISO container number.
+</ResponseField>
+
+<ResponseField name="carrier_code" type="string | null">
+  Carrier code.
+</ResponseField>
+
+<ResponseField name="process_id" type="string">
+  UUID of the parent process.
+</ResponseField>
+
+<ResponseField name="created_at" type="string">
+  ISO 8601 creation timestamp.
+</ResponseField>
+
+### Example request
+
+```bash
+curl -X POST https://your-instance.example.com/api/processes/a1b2c3d4-e5f6-7890-abcd-ef1234567890/containers \
+  -H "Authorization: Bearer <token>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "container_number": "MAEU9991234",
+    "carrier_code": "maersk"
+  }'
+```
+
+### Example response
+
+```json
+{
+  "id": "c3d4e5f6-0003-0003-0003-000000000003",
+  "container_number": "MAEU9991234",
+  "carrier_code": "maersk",
+  "process_id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+  "created_at": "2024-06-03T10:00:00.000Z"
+}
+```
+
+---
+
+## Remove container from a process
+
+`DELETE /api/processes/:id/containers/:containerId`
+
+Removes a container from a process. The container record and its association to the process are deleted. Historical tracking data for the container (snapshots, observations, alerts) is preserved in the audit trail and is not removed.
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  The process UUID.
+</ParamField>
+
+<ParamField path="containerId" type="string" required>
+  The container record UUID.
+</ParamField>
+
+Returns `204 No Content` on success.
+
+<Warning>
+  Removing a container stops tracking for that container. The tracking history is preserved but the container will no longer receive sync requests or appear in the process dashboard.
+</Warning>
+
+### Example request
+
+```bash
+curl -X DELETE \
+  "https://your-instance.example.com/api/processes/a1b2c3d4-e5f6-7890-abcd-ef1234567890/containers/c1d2e3f4-0001-0001-0001-000000000001" \
+  -H "Authorization: Bearer <token>"
+```
+
+---
+
+## Container fields reference
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string` (UUID) | Unique container record identifier |
+| `container_number` | `string` | ISO container number |
+| `carrier_code` | `string \| null` | Provider code used for tracking |
+| `process_id` | `string` (UUID) | Parent process identifier |
+| `created_at` | `string` (ISO 8601) | Record creation timestamp |
+
+## Supported carrier codes
+
+| Code | Carrier |
+|---|---|
+| `maersk` | Maersk (MAEU) |
+| `msc` | MSC (MSCU) |
+| `cmacgm` | CMA CGM (CMAU) |
+| `one` | ONE (ONEY) |
+| `pil` | PIL (PILU) |
+
+<Tip>
+  The `carrier_code` on a container must match the provider the tracking agent is configured to handle. If you assign the wrong carrier code, the agent will not be able to fetch tracking data for that container.
+</Tip>
+
+---
+
+<CardGroup cols={2}>
+  <Card title="Processes API" icon="layer-group" href="/api/processes">
+    Manage full process records including bulk container management.
+  </Card>
+  <Card title="Refresh API" icon="arrows-rotate" href="/api/refresh">
+    Trigger a tracking sync for a specific container.
+  </Card>
+</CardGroup>

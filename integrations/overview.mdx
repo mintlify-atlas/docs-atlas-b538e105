@@ -1,0 +1,66 @@
+---
+title: "Carrier integrations: supported providers overview"
+description: "Container Tracker integrates with Maersk, MSC, CMA CGM, ONE, and PIL. Each carrier has a dedicated fetcher and normalizer feeding the same canonical pipeline."
+---
+
+Container Tracker currently integrates with five shipping carriers. Each carrier has a dedicated fetcher that handles the provider-specific HTTP or browser mechanics, a normalizer that maps raw events to canonical types, and Zod schemas that validate the external payload at the boundary. Regardless of how data is fetched, every carrier feeds into the same canonical pipeline.
+
+## Supported carriers
+
+| Carrier | Code | Fetch method | Status |
+|---------|------|-------------|--------|
+| Maersk | MAEU | Browser (Puppeteer) | Supported |
+| MSC | MSCU | REST API | Supported |
+| CMA CGM | CMAU | REST API | Supported |
+| ONE | ONEY | REST API | Supported |
+| PIL | PILU | REST API | Supported |
+
+## The canonical pipeline
+
+Every carrier, regardless of fetch method, produces data that passes through the same stages:
+
+```text
+Snapshot → Observation → Series → Timeline → Status → Alerts
+```
+
+The fetch method determines how raw data is collected. Everything downstream — normalization, timeline derivation, status computation, and alert detection — is identical for all carriers. Provider-specific behavior is strictly isolated to the fetcher and normalizer layers.
+
+<Note>
+  Maersk uses browser automation because its API is protected by anti-bot controls. All other carriers use direct REST calls. This difference affects only the agent runtime — the server-side pipeline is unaware of how data was collected.
+</Note>
+
+## Carrier pages
+
+<CardGroup cols={2}>
+  <Card title="Maersk" icon="ship" href="/integrations/maersk">
+    Browser-based fetching via Puppeteer and headless Chromium.
+  </Card>
+  <Card title="MSC" icon="anchor" href="/integrations/msc">
+    REST API integration with transshipment event normalization rules.
+  </Card>
+  <Card title="CMA CGM" icon="container" href="/integrations/cma-cgm">
+    REST API integration with HTML-embedded JSON extraction.
+  </Card>
+  <Card title="ONE" icon="globe" href="/integrations/one">
+    Multi-endpoint REST pipeline — the canonical reference implementation.
+  </Card>
+  <Card title="PIL" icon="route" href="/integrations/pil">
+    REST API integration with nonce-authenticated requests and HTML parsing.
+  </Card>
+</CardGroup>
+
+## Adding a new carrier
+
+If you need to integrate a carrier that is not yet supported, start with the provider guide. It walks through every registry, file, and migration that must be updated end-to-end.
+
+<CardGroup cols={2}>
+  <Card title="Provider guide" icon="plus" href="/integrations/provider-guide">
+    End-to-end checklist for adding a new carrier to the system.
+  </Card>
+  <Card title="Implement a normalizer" icon="code" href="/integrations/normalizer">
+    How to write the normalizer, mapping table, and temporal parser.
+  </Card>
+  <Card title="Wire the agent runtime" icon="plug" href="/integrations/agent-runtime">
+    Register the provider in HTTP schemas, agent capabilities, and the sync queue.
+  </Card>
+</CardGroup>
